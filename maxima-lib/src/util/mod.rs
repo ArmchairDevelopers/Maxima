@@ -5,6 +5,7 @@ pub mod native;
 pub mod registry;
 pub mod simple_crypto;
 pub mod system_profiler_utils;
+pub mod wmi_utils;
 
 #[cfg(target_os = "windows")]
 pub mod service {

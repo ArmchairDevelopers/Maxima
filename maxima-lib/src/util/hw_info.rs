@@ -24,7 +24,7 @@ impl HardwareInfo {
 
         use wmi::{COMLibrary, FilterValue, WMIConnection};
 
-        use crate::hardware::wmi_utils;
+        use crate::util::wmi_utils;
 
         let wmi_thread = std::thread::spawn(move || {
             let com_con = COMLibrary::new().unwrap();

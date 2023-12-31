@@ -65,6 +65,7 @@ windows-service = "0.6.0"
 is_elevated = "0.1.2"
 widestring = "1.0.2"
 dll-syringe = "0.15.2"
+wmi = "0.13.1"
 
 [target.'cfg(unix)'.dependencies]
 openssl = { version = "0.10.55", features = ["vendored"] }
