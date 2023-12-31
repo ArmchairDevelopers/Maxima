@@ -1,4 +1,4 @@
-use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::random;
 use ring::hmac::HMAC_SHA256;
@@ -42,12 +42,12 @@ impl AuthContext<'_> {
 
     pub fn generate_pc_sign(&self) -> String {
         let json_formatted_sign = serde_json::to_string(&self.pc_sign).unwrap();
-        let payload = STANDARD_NO_PAD.encode(json_formatted_sign.as_bytes());
+        let payload = URL_SAFE_NO_PAD.encode(json_formatted_sign.as_bytes());
 
         let key = ring::hmac::Key::new(HMAC_SHA256, self.pc_sign.get_sign_key());
         let value = ring::hmac::sign(&key, payload.as_bytes());
 
-        payload.to_string() + "." + STANDARD_NO_PAD.encode(value).as_ref()
+        payload.to_string() + "." + URL_SAFE_NO_PAD.encode(value).as_ref()
     }
 
     /// Returns String representation of code_verifier
