@@ -306,6 +306,7 @@ fn get_root_creation_str() -> String {
     date_str
 }
 
+#[cfg(not(target_os = "windows"))]
 fn generate_pci_pnp_id(vendor: Option<u16>, device: Option<u16>, revision: Option<u16>) -> String {
     let mut sections = vec![];
     if let Some(vendor) = vendor {
