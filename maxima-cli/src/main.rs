@@ -19,11 +19,13 @@ use maxima::{
 };
 
 use maxima::{
-    content::{ContentService, zip::ZipFile},
+    content::{zip::ZipFile, ContentService},
     core::{
         auth::{
+            context::AuthContext,
             execute_auth_exchange,
             login::{begin_oauth_login_flow, manual_login},
+            pc_sign::PCSign,
         },
         launch,
         service_layer::ServiceUserGameProduct,
@@ -284,8 +286,10 @@ async fn print_account_info(maxima_arc: Arc<Mutex<Maxima>>) -> Result<()> {
 
 async fn create_auth_code(maxima_arc: Arc<Mutex<Maxima>>, client_id: &str) -> Result<()> {
     let maxima = maxima_arc.lock().await;
+    let pc_sign = AuthContext::new()?.generate_pc_sign();
 
-    let auth_code = execute_auth_exchange(&maxima.access_token(), client_id, "code").await?;
+    let auth_code =
+        execute_auth_exchange(&maxima.access_token(), client_id, &pc_sign, "code").await?;
     info!("Auth Code for {}: {}", client_id, auth_code);
     Ok(())
 }

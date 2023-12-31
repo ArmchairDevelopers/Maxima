@@ -1,5 +1,7 @@
+pub mod context;
 pub mod hardware;
 pub mod login;
+pub mod pc_sign;
 
 use anyhow::{bail, Result};
 use reqwest::{redirect, Client, Url};
@@ -10,13 +12,14 @@ use super::endpoints::{API_NUCLEUS_AUTH, API_NUCLEUS_TOKEN};
 pub async fn execute_auth_exchange(
     access_token: &str,
     client_id: &str,
+    pc_sign: &str,
     mut response_type: &str,
 ) -> Result<String> {
     let query = vec![
         ("client_id", client_id),
         ("response_type", response_type),
         // Need to figure out how this is generated, see login.rs for more info
-        ("pc_sign", "eyJhdiI6InYxIiwiYnNuIjoiRGVmYXVsdCBzdHJpbmciLCJnaWQiOjc5NDQsImhzbiI6IkU4MjNfOEZBNl9CRjUzXzAwMDFfMDAxQl80NDhCXzRBODVfOUM5Qi4iLCJtYWMiOiIkMDAxNTVkZDMxNzc0IiwibWlkIjoiNzg3NTE0NTgxMTIwNzEzMDY1NiIsIm1zbiI6IkRlZmF1bHQgc3RyaW5nIiwic3YiOiJ2MSIsInRzIjoiMjAyMy05LTE5IDA6Mjc6MDozNjEifQ.ZTJhxK5bcX_2ApICzT3RKJspUnfl44q0CeVky0_MPGw"),
+        ("pc_sign", pc_sign),
         ("access_token", access_token),
     ];
 
