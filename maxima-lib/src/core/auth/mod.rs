@@ -3,35 +3,29 @@ pub mod hardware;
 pub mod login;
 pub mod pc_sign;
 
-use context::AuthContext;
 use anyhow::{bail, Result};
+use context::AuthContext;
+use derive_getters::Getters;
 use reqwest::{redirect, Client, Url};
 use serde::Deserialize;
 
-use super::endpoints::{API_NUCLEUS_AUTH, API_NUCLEUS_TOKEN};
+use super::{
+    clients::{JUNO_PC_CLIENT_ID, JUNO_PC_CLIENT_SECRET},
+    endpoints::API_NUCLEUS_TOKEN,
+};
 
-pub async fn execute_auth_exchange(
+pub async fn execute_auth_exchange<'a>(
     access_token: &str,
     client_id: &str,
-    pc_sign: &str,
+    auth_context: &AuthContext<'a>,
     mut response_type: &str,
 ) -> Result<String> {
-    let query = vec![
-        ("client_id", client_id),
-        ("response_type", response_type),
-        ("pc_sign", pc_sign),
-        ("access_token", access_token),
-    ];
+    let url: String = auth_context.nucleus_auth_url(client_id, Some(access_token))?;
 
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .build()?;
-    let res = client
-        .get(API_NUCLEUS_AUTH)
-        .query(&query)
-        .send()
-        .await?
-        .error_for_status()?;
+    let res = client.get(url).send().await?.error_for_status()?;
 
     if !res.status().is_redirection() {
         bail!("Failed to get auth code");
@@ -58,7 +52,7 @@ pub async fn execute_auth_exchange(
 
     let url = Url::parse(&redirect_url)?;
     let query = if use_fragment {
-        url.fragment()
+        url.fragment().or(url.query())
     } else {
         url.query()
     };
@@ -74,7 +68,7 @@ pub async fn execute_auth_exchange(
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Getters)]
 pub struct TokenResponse {
     access_token: String,
     token_type: String,
@@ -82,34 +76,25 @@ pub struct TokenResponse {
     refresh_token: String,
 }
 
-impl TokenResponse {
-    pub fn access_token(&self) -> &str {
-        &self.access_token
-    }
-}
-
 pub async fn execute_connect_token(auth_context: &AuthContext<'_>) -> Result<TokenResponse> {
     let query = vec![
         ("grant_type", "authorization_code"),
         ("code", auth_context.code()),
         ("code_verifier", auth_context.code_verifier()),
-        ("client_id", "JUNO_PC_CLIENT"),
-        (
-            "client_secret",
-            "4mRLtYMb6vq9qglomWEaT4ChxsXWcyqbQpuBNfMPOYOiDmYYQmjuaBsF2Zp0RyVeWkfqhE9TuGgAw7te",
-        ),
+        ("client_id", JUNO_PC_CLIENT_ID),
+        ("client_secret", JUNO_PC_CLIENT_SECRET),
         ("redirect_uri", "qrc:///html/login_successful.html"),
     ];
 
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .build()?;
-    let res = client
-        .post(API_NUCLEUS_TOKEN)
-        .form(&query)
-        .send()
-        .await?
-        .error_for_status()?;
+    let res = client.post(API_NUCLEUS_TOKEN).form(&query).send().await?;
+
+    let status = res.status();
+    if status.is_client_error() || status.is_server_error() {
+        bail!("Token exchange failed with code {}: {}", auth_context.code(), res.text().await?);
+    }
 
     let response: TokenResponse = serde_json::from_str(&res.text().await?)?;
     Ok(response)

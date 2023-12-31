@@ -7,7 +7,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
 use ureq::OrAnyStatus;
 
-use crate::core::auth::execute_auth_exchange;
+use crate::core::clients::JUNO_PC_CLIENT_ID;
 use crate::core::endpoints::API_PROXY_NOVAFUSION_LICENSES;
 
 use super::context::AuthContext;
@@ -19,9 +19,8 @@ lazy_static! {
     .unwrap();
 }
 
-pub async fn begin_oauth_login_flow<'a>() -> Result<Option<AuthContext<'a>>> {
-    let mut context = AuthContext::new()?;
-    open::that(context.url())?;
+pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result<()> {
+    open::that(context.nucleus_auth_url(JUNO_PC_CLIENT_ID, None)?)?;
     let listener = TcpListener::bind("127.0.0.1:31033").await?;
 
     loop {
@@ -42,12 +41,12 @@ pub async fn begin_oauth_login_flow<'a>() -> Result<Option<AuthContext<'a>>> {
 
             for query in query_string {
                 if query.0 == "code" {
-                    context.set_code(query.1.to_string());
-                    return Ok(Some(context));
+                    context.set_code(query.1);
+                    return Ok(());
                 }
             }
 
-            return Ok(None);
+            bail!("Failed to find auth code");
         }
     }
 }
@@ -104,7 +103,5 @@ pub async fn manual_login(persona: &str, password: &str) -> Result<String> {
         bail!("{:?}", error.code);
     }
 
-    let token = error.auth_token.unwrap().value;
-    let pc_sign = AuthContext::new()?.generate_pc_sign();
-    execute_auth_exchange(&token, "JUNO_PC_CLIENT", &pc_sign, "token").await
+    Ok(error.auth_token.unwrap().value)
 }

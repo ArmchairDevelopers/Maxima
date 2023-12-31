@@ -122,8 +122,11 @@ async fn startup() -> Result<()> {
     native_setup().await?;
 
     info!("Logging in...");
-    let token = if let Some(access_token) = &args.login {
-        if let Some(captures) = MANUAL_LOGIN_PATTERN.captures(&access_token) {
+
+    let mut auth_context = AuthContext::new()?;
+
+    let code = if let Some(access_token) = &args.login {
+        let access_token = if let Some(captures) = MANUAL_LOGIN_PATTERN.captures(&access_token) {
             let persona = &captures[1];
             let password = &captures[2];
 
@@ -133,28 +136,37 @@ async fn startup() -> Result<()> {
                 return Ok(());
             }
 
-            Some(login_result.unwrap())
+            login_result.unwrap()
         } else {
-            Some(access_token.to_owned())
-        }
+            access_token.to_owned()
+        };
+        
+        Some(execute_auth_exchange(&&access_token, "JUNO_PC_CLIENT", &auth_context, "code").await?)
     } else {
-        let ctx = begin_oauth_login_flow().await.unwrap();
-        if let Some(context) = ctx {
-            let token_res = execute_connect_token(&context).await;
-            if token_res.is_err() {
-                error!("Login failed: {}", token_res.err().unwrap().to_string());
-                return Ok(());
-            }
-            Some(token_res.unwrap().access_token().to_owned())
-        } else {
-            None
+        let result = begin_oauth_login_flow(&mut auth_context).await;
+        if result.is_err() {
+            error!("Login failed: {}", result.err().unwrap().to_string())
         }
+
+        Some(auth_context.code().to_owned())
     };
 
-    if token.is_none() {
+    if code.is_none() {
         error!("Login failed!");
         return Ok(());
     }
+
+    auth_context.set_code(&code.unwrap());
+    
+    let token_res = execute_connect_token(&auth_context).await;
+    if token_res.is_err() {
+        error!("Login failed: {}", token_res.err().unwrap().to_string());
+        return Ok(());
+    }
+
+    println!("Refresh token: {}", token_res.as_ref().unwrap().refresh_token());
+
+    let token = token_res.unwrap().access_token().to_owned();
 
     if args.login.is_none() {
         info!("Received login...");
@@ -167,7 +179,7 @@ async fn startup() -> Result<()> {
 
     {
         let mut maxima = maxima_arc.lock().await;
-        maxima.set_access_token(token.unwrap().to_owned());
+        maxima.set_access_token(token.to_owned());
 
         let user = maxima.local_user().await?;
 
@@ -296,10 +308,9 @@ async fn print_account_info(maxima_arc: Arc<Mutex<Maxima>>) -> Result<()> {
 
 async fn create_auth_code(maxima_arc: Arc<Mutex<Maxima>>, client_id: &str) -> Result<()> {
     let maxima = maxima_arc.lock().await;
-    let pc_sign = AuthContext::new()?.generate_pc_sign();
 
     let auth_code =
-        execute_auth_exchange(&maxima.access_token(), client_id, &pc_sign, "code").await?;
+        execute_auth_exchange(&maxima.access_token(), client_id, &AuthContext::new()?, "code").await?;
     info!("Auth Code for {}: {}", client_id, auth_code);
     Ok(())
 }

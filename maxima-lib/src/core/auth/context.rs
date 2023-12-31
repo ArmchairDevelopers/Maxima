@@ -1,3 +1,4 @@
+use anyhow::Result;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::random;
@@ -57,33 +58,34 @@ impl AuthContext<'_> {
         &self.code_verifier
     }
 
-    pub fn set_code(&mut self, code: String) {
-        self.code = code
-    }
     pub fn code(&self) -> &str {
         &self.code
     }
 
-    pub fn url(&self) -> String {
+    pub fn set_code(&mut self, code: &str) {
+        self.code = code.to_owned()
+    }
+
+    pub fn nucleus_auth_url(&self, client_id: &str, access_token: Option<&str>) -> Result<String> {
         let signature = self.generate_pc_sign();
+        let nonce = random::<i32>().to_string();
 
-        let url = reqwest::Url::parse_with_params(
-            API_NUCLEUS_AUTH,
-            [
-                ("code_challenge_method", "S256"),
-                ("client_id", "JUNO_PC_CLIENT"),
-                ("sbiod_enabled", "false"),
-                ("response_type", "code id_token"),
-                ("redirect_uri", "qrc:///html/login_successful.html"),
-                ("display", "junoClient/login"),
-                ("locale", "en_US"),
-                ("code_challenge", &self.code_challenge),
-                ("pc_sign", &signature),
-                ("nonce", &random::<i32>().to_string()),
-            ],
-        )
-        .expect("Failed to parse the URL");
+        let mut query = vec![
+            ("code_challenge_method", "S256"),
+            ("client_id", client_id),
+            ("sbiod_enabled", "false"),
+            ("response_type", "code"),
+            ("locale", "en_US"),
+            ("code_challenge", &self.code_challenge),
+            ("pc_sign", &signature),
+            ("nonce", &nonce),
+        ];
 
-        url.to_string()
+        if let Some(access_token) = access_token {
+            query.push(("access_token", access_token));
+        }
+
+        let url = reqwest::Url::parse_with_params(API_NUCLEUS_AUTH, query)?;
+        Ok(url.to_string())
     }
 }
