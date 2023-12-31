@@ -25,7 +25,6 @@ use maxima::{
             context::AuthContext,
             execute_auth_exchange,
             login::{begin_oauth_login_flow, manual_login},
-            pc_sign::PCSign,
         },
         launch,
         service_layer::ServiceUserGameProduct,
