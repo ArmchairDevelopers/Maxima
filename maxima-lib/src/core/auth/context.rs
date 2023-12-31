@@ -12,6 +12,7 @@ use super::pc_sign::PCSign;
 pub struct AuthContext<'a> {
     code_verifier: String,
     code_challenge: String,
+    code: String,
     pc_sign: PCSign<'a>,
 }
 
@@ -22,6 +23,7 @@ impl AuthContext<'_> {
         let signature = PCSign::new()?;
         Ok(Self {
             code_verifier: verifier,
+            code: String::new(),
             code_challenge: challenge,
             pc_sign: signature,
         })
@@ -44,27 +46,40 @@ impl AuthContext<'_> {
         let json_formatted_sign = serde_json::to_string(&self.pc_sign).unwrap();
         let payload = URL_SAFE_NO_PAD.encode(json_formatted_sign.as_bytes());
 
-        let key = ring::hmac::Key::new(HMAC_SHA256, self.pc_sign.get_sign_key());
+        let key = ring::hmac::Key::new(HMAC_SHA256, self.pc_sign.sign_key());
         let value = ring::hmac::sign(&key, payload.as_bytes());
 
         payload.to_string() + "." + URL_SAFE_NO_PAD.encode(value).as_ref()
     }
 
     /// Returns String representation of code_verifier
-    pub fn get_code_verifier(&self) -> &str {
-        self.code_verifier.as_str()
+    pub fn code_verifier(&self) -> &str {
+        &self.code_verifier
     }
 
-    pub fn get_url(&self) -> String {
-        let basic_url = format!("{}?code_challenge_method=S256&client_id=JUNO_PC_CLIENT&response_type=code%20id_token&redirect_uri=qrc:///html/login_successful.html&display=junoClient/login&locale=en_US&sbiod_enabled=true", API_NUCLEUS_AUTH);
+    pub fn set_code(&mut self, code: String) {
+        self.code = code
+    }
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn url(&self) -> String {
         let signature = self.generate_pc_sign();
 
         let url = reqwest::Url::parse_with_params(
-            basic_url.as_str(),
+            API_NUCLEUS_AUTH,
             [
-                ("code_challenge", self.code_challenge.as_str()),
-                ("pc_sign", signature.as_str()),
-                ("nonce", random::<i32>().to_string().as_str()),
+                ("code_challenge_method", "S256"),
+                ("client_id", "JUNO_PC_CLIENT"),
+                ("sbiod_enabled", "false"),
+                ("response_type", "code id_token"),
+                ("redirect_uri", "qrc:///html/login_successful.html"),
+                ("display", "junoClient/login"),
+                ("locale", "en_US"),
+                ("code_challenge", &self.code_challenge),
+                ("pc_sign", &signature),
+                ("nonce", &random::<i32>().to_string()),
             ],
         )
         .expect("Failed to parse the URL");

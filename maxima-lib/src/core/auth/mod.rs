@@ -3,6 +3,7 @@ pub mod hardware;
 pub mod login;
 pub mod pc_sign;
 
+use context::AuthContext;
 use anyhow::{bail, Result};
 use reqwest::{redirect, Client, Url};
 use serde::Deserialize;
@@ -18,7 +19,6 @@ pub async fn execute_auth_exchange(
     let query = vec![
         ("client_id", client_id),
         ("response_type", response_type),
-        // Need to figure out how this is generated, see login.rs for more info
         ("pc_sign", pc_sign),
         ("access_token", access_token),
     ];
@@ -80,52 +80,36 @@ pub struct TokenResponse {
     token_type: String,
     expires_in: u32,
     refresh_token: String,
-    refresh_token_expires_in: u32,
 }
 
-// Unfinished
-pub async fn execute_connect_token(_code: &str) -> Result<TokenResponse> {
-    let query = vec![("grant_type", "authorization_code")];
+impl TokenResponse {
+    pub fn access_token(&self) -> &str {
+        &self.access_token
+    }
+}
+
+pub async fn execute_connect_token(auth_context: &AuthContext<'_>) -> Result<TokenResponse> {
+    let query = vec![
+        ("grant_type", "authorization_code"),
+        ("code", auth_context.code()),
+        ("code_verifier", auth_context.code_verifier()),
+        ("client_id", "JUNO_PC_CLIENT"),
+        (
+            "client_secret",
+            "4mRLtYMb6vq9qglomWEaT4ChxsXWcyqbQpuBNfMPOYOiDmYYQmjuaBsF2Zp0RyVeWkfqhE9TuGgAw7te",
+        ),
+        ("redirect_uri", "qrc:///html/login_successful.html"),
+    ];
 
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .build()?;
     let res = client
-        .get(API_NUCLEUS_TOKEN)
+        .post(API_NUCLEUS_TOKEN)
         .form(&query)
         .send()
         .await?
         .error_for_status()?;
-
-    if !res.status().is_redirection() {
-        bail!("Failed to get auth code");
-    }
-
-    let mut redirect_url = res
-        .headers()
-        .get("location")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-
-    // Failed, the user either has 2fa enabled or something went wrong
-    if redirect_url.starts_with("https://signin.ea.com") {
-        bail!("Auth exchange failed because 2FA is enabled");
-    }
-
-    // The Url crate doesn't like custom protocols :(
-    let use_fragment = redirect_url.starts_with("qrc");
-    if use_fragment {
-        redirect_url = redirect_url.replace("qrc:/html", "http://127.0.0.1");
-    }
-
-    let url = Url::parse(&redirect_url)?;
-    let _query = if use_fragment {
-        url.fragment()
-    } else {
-        url.query()
-    };
 
     let response: TokenResponse = serde_json::from_str(&res.text().await?)?;
     Ok(response)

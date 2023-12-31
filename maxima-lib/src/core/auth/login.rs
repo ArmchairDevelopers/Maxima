@@ -19,9 +19,9 @@ lazy_static! {
     .unwrap();
 }
 
-pub async fn begin_oauth_login_flow() -> Result<Option<String>> {
-    let context = AuthContext::new()?;
-    open::that(context.get_url())?;
+pub async fn begin_oauth_login_flow<'a>() -> Result<Option<AuthContext<'a>>> {
+    let mut context = AuthContext::new()?;
+    open::that(context.url())?;
     let listener = TcpListener::bind("127.0.0.1:31033").await?;
 
     loop {
@@ -41,8 +41,9 @@ pub async fn begin_oauth_login_flow() -> Result<Option<String>> {
                 .unwrap();
 
             for query in query_string {
-                if query.0 == "access_token" {
-                    return Ok(Some(query.1.to_string()));
+                if query.0 == "code" {
+                    context.set_code(query.1.to_string());
+                    return Ok(Some(context));
                 }
             }
 

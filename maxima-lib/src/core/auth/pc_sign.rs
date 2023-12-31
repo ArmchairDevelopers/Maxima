@@ -58,7 +58,7 @@ impl PCSign<'_> {
         })
     }
 
-    pub fn get_sign_key<'a>(&self) -> &'a [u8; 32] {
+    pub fn sign_key<'a>(&self) -> &'a [u8; 32] {
         match self.sv {
             PCSignVersion::V2 => b"nt5FfJbdPzNcl2pkC3zgjO43Knvscxft",
             PCSignVersion::V1 => b"ISa3dpGOc8wW7Adn4auACSQmaccrOyR2",

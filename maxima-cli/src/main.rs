@@ -18,6 +18,7 @@ use maxima::{
     util::service::{is_service_running, is_service_valid, register_service_user, start_service},
 };
 
+use maxima::core::auth::execute_connect_token;
 use maxima::{
     content::{zip::ZipFile, ContentService},
     core::{
@@ -137,7 +138,17 @@ async fn startup() -> Result<()> {
             Some(access_token.to_owned())
         }
     } else {
-        begin_oauth_login_flow().await.unwrap()
+        let ctx = begin_oauth_login_flow().await.unwrap();
+        if let Some(context) = ctx {
+            let token_res = execute_connect_token(&context).await;
+            if token_res.is_err() {
+                error!("Login failed: {}", token_res.err().unwrap().to_string());
+                return Ok(());
+            }
+            Some(token_res.unwrap().access_token().to_owned())
+        } else {
+            None
+        }
     };
 
     if token.is_none() {
