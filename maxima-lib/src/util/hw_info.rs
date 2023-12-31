@@ -1,5 +1,3 @@
-use std::fs;
-
 use regex::Regex;
 
 use super::simple_crypto::fnv1a;
@@ -76,6 +74,8 @@ impl HardwareInfo {
             gpu_pnp_id = Some(gpu_info.pnp_device_id.clone());
         }
 
+        let mac = get_ea_mac_address();
+
         Ok(Self {
             bios_manufacturer: bios_manufacturer.to_owned(),
             bios_sn: bios_sn.to_owned(),
@@ -85,6 +85,7 @@ impl HardwareInfo {
             os_sn: os_sn.to_owned(),
             disk_sn: disk_sn.to_owned(),
             gpu_pnp_id,
+            mac,
         })
     }
 
@@ -157,6 +158,8 @@ impl HardwareInfo {
             }
         }
 
+        let mac = get_ea_mac_address();
+
         Ok(Self {
             bios_manufacturer,
             bios_sn,
@@ -166,6 +169,7 @@ impl HardwareInfo {
             os_sn,
             disk_sn,
             gpu_pnp_id,
+            mac,
         })
     }
 
