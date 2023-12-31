@@ -1,8 +1,10 @@
-pub mod native;
+pub mod github;
+pub mod hw_info;
 pub mod log;
+pub mod native;
 pub mod registry;
 pub mod simple_crypto;
-pub mod github;
+pub mod system_profiler_utils;
 
 #[cfg(target_os = "windows")]
 pub mod service {
