@@ -91,7 +91,7 @@ impl HardwareInfo {
 
     #[cfg(target_os = "linux")]
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        use std::{path::Path, process::Command};
+        use std::{fs, path::Path, process::Command};
 
         let board_manufacturer = match fs::read_to_string("/sys/class/dmi/id/board_vendor") {
             Ok(vendor) => vendor.trim().to_owned(),
