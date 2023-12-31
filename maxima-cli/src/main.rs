@@ -146,7 +146,8 @@ async fn startup() -> Result<()> {
     } else {
         let result = begin_oauth_login_flow(&mut auth_context).await;
         if result.is_err() {
-            error!("Login failed: {}", result.err().unwrap().to_string())
+            error!("Login failed: {}", result.err().unwrap().to_string());
+            return Ok(());
         }
     };
 
