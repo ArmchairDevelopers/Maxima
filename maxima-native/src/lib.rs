@@ -224,7 +224,7 @@ pub extern "C" fn maxima_login(runtime: *mut *mut Runtime, token_out: *mut *mut 
 /// Create a Maxima object.
 #[no_mangle]
 pub extern "C" fn maxima_mx_create() -> *const c_void {
-    let maxima_arc = Maxima::new();
+    let maxima_arc = Maxima::new().expect("Failed to initialize Maxima");
     Arc::into_raw(maxima_arc) as *const c_void
 }
 

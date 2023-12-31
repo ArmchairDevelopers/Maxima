@@ -104,7 +104,7 @@ impl MaximaThread {
                         res: Some(user.player().as_ref().unwrap().display_name().to_owned()),
                     });
 
-                    let local_maxima_arc = Maxima::new();
+                    let local_maxima_arc = Maxima::new()?;
                     {
                         let mut maxima = local_maxima_arc.lock().await;
                         maxima.set_access_token(token);

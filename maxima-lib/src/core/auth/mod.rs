@@ -2,6 +2,7 @@ pub mod context;
 pub mod hardware;
 pub mod login;
 pub mod pc_sign;
+pub mod storage;
 
 use anyhow::{bail, Result};
 use context::AuthContext;
@@ -67,7 +68,6 @@ pub async fn execute_auth_exchange<'a>(
     Ok(token.to_owned())
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize, Getters)]
 pub struct TokenResponse {
     access_token: String,
@@ -95,7 +95,11 @@ pub async fn execute_connect_token(auth_context: &AuthContext<'_>) -> Result<Tok
 
     let status = res.status();
     if status.is_client_error() || status.is_server_error() {
-        bail!("Token exchange failed with code {}: {}", auth_context.code().unwrap(), res.text().await?);
+        bail!(
+            "Token exchange failed with code {}: {}",
+            auth_context.code().unwrap(),
+            res.text().await?
+        );
     }
 
     let response: TokenResponse = serde_json::from_str(&res.text().await?)?;

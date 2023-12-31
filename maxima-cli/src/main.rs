@@ -171,7 +171,7 @@ async fn startup() -> Result<()> {
     // Take back the focus since the browser and bootstrap will take it
     take_foreground_focus()?;
 
-    let maxima_arc = Maxima::new();
+    let maxima_arc = Maxima::new()?;
 
     {
         let mut maxima = maxima_arc.lock().await;

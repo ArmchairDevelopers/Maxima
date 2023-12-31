@@ -47,7 +47,7 @@ use self::{
         ServicePlatform, ServicePlayer, ServiceStorefront, ServiceUser,
         SERVICE_REQUEST_GETBASICPLAYER, SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
         SERVICE_REQUEST_GETUSERPLAYER,
-    },
+    }, auth::storage::AuthStorage,
 };
 
 #[derive(Clone, IntoStaticStr)]
@@ -63,6 +63,9 @@ pub type MaximaLSXEventCallback = extern "C" fn(*const c_char);
 #[derive(Getters)]
 pub struct Maxima {
     locale: Locale,
+
+    auth_storage: AuthStorage,
+
     access_token: String,
     playing: Option<ActiveGameContext>,
 
@@ -78,7 +81,7 @@ pub struct Maxima {
 }
 
 impl Maxima {
-    pub fn new() -> Arc<Mutex<Self>> {
+    pub fn new() -> Result<Arc<Mutex<Self>>> {
         let lsx_port = if let Ok(lsx_port) = env::var("MAXIMA_LSX_PORT") {
             lsx_port.parse::<u16>().unwrap()
         } else {
@@ -91,8 +94,9 @@ impl Maxima {
             Duration::from_secs(5 * 60),
         );
 
-        Arc::new(Mutex::new(Self {
+        Ok(Arc::new(Mutex::new(Self {
             locale: Locale::EnUs,
+            auth_storage: AuthStorage::load()?,
             access_token: String::new(),
             playing: None,
             lsx_port,
@@ -100,7 +104,7 @@ impl Maxima {
             lsx_connections: 0,
             request_cache,
             pending_events: Vec::new(),
-        }))
+        })))
     }
 
     pub async fn start_lsx(&self, maxima: Arc<Mutex<Maxima>>) -> Result<()> {
