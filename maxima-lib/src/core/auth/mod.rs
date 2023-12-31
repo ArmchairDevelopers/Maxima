@@ -77,10 +77,12 @@ pub struct TokenResponse {
 }
 
 pub async fn execute_connect_token(auth_context: &AuthContext<'_>) -> Result<TokenResponse> {
+    assert!(auth_context.code().is_some());
+
     let query = vec![
         ("grant_type", "authorization_code"),
-        ("code", auth_context.code()),
-        ("code_verifier", auth_context.code_verifier()),
+        ("code", &auth_context.code().unwrap()),
+        ("code_verifier", &auth_context.code_verifier()),
         ("client_id", JUNO_PC_CLIENT_ID),
         ("client_secret", JUNO_PC_CLIENT_SECRET),
         ("redirect_uri", "qrc:///html/login_successful.html"),
@@ -93,7 +95,7 @@ pub async fn execute_connect_token(auth_context: &AuthContext<'_>) -> Result<Tok
 
     let status = res.status();
     if status.is_client_error() || status.is_server_error() {
-        bail!("Token exchange failed with code {}: {}", auth_context.code(), res.text().await?);
+        bail!("Token exchange failed with code {}: {}", auth_context.code().unwrap(), res.text().await?);
     }
 
     let response: TokenResponse = serde_json::from_str(&res.text().await?)?;

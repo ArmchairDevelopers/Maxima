@@ -125,7 +125,7 @@ async fn startup() -> Result<()> {
 
     let mut auth_context = AuthContext::new()?;
 
-    let code = if let Some(access_token) = &args.login {
+    if let Some(access_token) = &args.login {
         let access_token = if let Some(captures) = MANUAL_LOGIN_PATTERN.captures(&access_token) {
             let persona = &captures[1];
             let password = &captures[2];
@@ -141,30 +141,25 @@ async fn startup() -> Result<()> {
             access_token.to_owned()
         };
         
-        Some(execute_auth_exchange(&&access_token, "JUNO_PC_CLIENT", &auth_context, "code").await?)
+        let code = execute_auth_exchange(&&access_token, "JUNO_PC_CLIENT", &auth_context, "code").await?;
+        auth_context.set_code(&code);
     } else {
         let result = begin_oauth_login_flow(&mut auth_context).await;
         if result.is_err() {
             error!("Login failed: {}", result.err().unwrap().to_string())
         }
-
-        Some(auth_context.code().to_owned())
     };
 
-    if code.is_none() {
+    if auth_context.code().is_none() {
         error!("Login failed!");
         return Ok(());
     }
-
-    auth_context.set_code(&code.unwrap());
     
     let token_res = execute_connect_token(&auth_context).await;
     if token_res.is_err() {
         error!("Login failed: {}", token_res.err().unwrap().to_string());
         return Ok(());
     }
-
-    println!("Refresh token: {}", token_res.as_ref().unwrap().refresh_token());
 
     let token = token_res.unwrap().access_token().to_owned();
 

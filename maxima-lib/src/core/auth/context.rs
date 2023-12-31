@@ -13,7 +13,7 @@ use super::pc_sign::PCSign;
 pub struct AuthContext<'a> {
     code_verifier: String,
     code_challenge: String,
-    code: String,
+    code: Option<String>,
     pc_sign: PCSign<'a>,
 }
 
@@ -24,7 +24,7 @@ impl AuthContext<'_> {
         let signature = PCSign::new()?;
         Ok(Self {
             code_verifier: verifier,
-            code: String::new(),
+            code: None,
             code_challenge: challenge,
             pc_sign: signature,
         })
@@ -58,12 +58,15 @@ impl AuthContext<'_> {
         &self.code_verifier
     }
 
-    pub fn code(&self) -> &str {
-        &self.code
+    pub fn code(&self) -> Option<&str> {
+        match &self.code {
+            Some(code) => Some(&code),
+            None => None,
+        }
     }
 
     pub fn set_code(&mut self, code: &str) {
-        self.code = code.to_owned()
+        self.code = Some(code.to_owned())
     }
 
     pub fn nucleus_auth_url(&self, client_id: &str, access_token: Option<&str>) -> Result<String> {
