@@ -283,6 +283,8 @@ impl HardwareInfo {
 
 #[cfg(not(target_os = "windows"))]
 fn get_root_creation_str() -> String {
+    use std::fs;
+
     use chrono::{TimeZone, Utc};
     use filetime::FileTime;
 
@@ -321,6 +323,8 @@ fn generate_pci_pnp_id(vendor: Option<u16>, device: Option<u16>, revision: Optio
 
 #[cfg(target_os = "linux")]
 fn read_file_hex_contents(path: String) -> Option<u16> {
+    use std::fs;
+
     match fs::read_to_string(path) {
         Ok(hex_str) => Some(u16::from_str_radix(&hex_str.trim()[2..], 16).unwrap()),
         Err(_) => None,
