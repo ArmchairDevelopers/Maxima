@@ -98,7 +98,7 @@ pub fn rtp_handshake() -> u32 {
     time ^ (time << 16) ^ (time >> 16)
 }
 
-pub fn fnv1a(input: &[u8]) -> u64 {
+pub fn hash_fnv1a(input: &[u8]) -> u64 {
     static OFFSET: u64 = 0xcbf29ce484222325;
     input
         .iter()

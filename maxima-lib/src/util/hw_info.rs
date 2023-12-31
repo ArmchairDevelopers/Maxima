@@ -1,6 +1,6 @@
 use regex::Regex;
 
-use super::simple_crypto::fnv1a;
+use super::simple_crypto::hash_fnv1a;
 
 #[derive(Debug)]
 pub struct HardwareInfo {
@@ -16,7 +16,7 @@ pub struct HardwareInfo {
 }
 
 impl HardwareInfo {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         use std::collections::HashMap;
 
@@ -53,22 +53,26 @@ impl HardwareInfo {
             board_manufacturer = board_info.manufacturer.as_str();
             board_sn = board_info.serial_number.as_str();
         }
+
         let mut bios_manufacturer = "Microsoft Corporation";
         let mut bios_sn = "None";
         if let Some(bios_info) = bios_data.get(0) {
             bios_manufacturer = bios_info.manufacturer.as_str();
             bios_sn = bios_info.serial_number.as_str();
         }
+
         let mut os_install_date = "1970-01-0100:00:00.000000000+0000";
         let mut os_sn = "None";
         if let Some(os_info) = os_data.get(0) {
             os_install_date = os_info.install_date.as_str();
             os_sn = os_info.serial_number.as_str();
         }
+
         let mut disk_sn = "None";
         if let Some(disk_info) = disk_data.get(0) {
             disk_sn = disk_info.serial_number.as_str();
         }
+
         let mut gpu_pnp_id: Option<String> = None;
         if let Some(gpu_info) = gpu_data.get(0) {
             gpu_pnp_id = Some(gpu_info.pnp_device_id.clone());
@@ -277,11 +281,11 @@ impl HardwareInfo {
         if let Some(mac) = get_ea_mac_address() {
             buffer += mac.as_str();
         }
-        Ok(fnv1a(buffer.as_bytes()).to_string())
+        Ok(hash_fnv1a(buffer.as_bytes()).to_string())
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
 fn get_root_creation_str() -> String {
     use std::fs;
 
@@ -306,7 +310,7 @@ fn get_root_creation_str() -> String {
     date_str
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
 fn generate_pci_pnp_id(vendor: Option<u16>, device: Option<u16>, revision: Option<u16>) -> String {
     let mut sections = vec![];
     if let Some(vendor) = vendor {
@@ -347,15 +351,16 @@ fn extract_diskutil_volume_uuid(output: &str) -> Option<&str> {
 }
 
 fn get_ea_mac_address() -> Option<String> {
-    let mac = mac_address::get_mac_address();
+    let mac = match mac_address::get_mac_address() {
+        Ok(addr) => addr,
+        Err(_) => return None,
+    };
+
     match mac {
-        Ok(addr) => match addr {
-            Some(address) => {
-                let mac = hex::encode(&address.bytes());
-                Some("$".to_owned() + mac.as_str())
-            }
-            None => None,
-        },
-        Err(_) => None,
+        Some(address) => {
+            let mac = hex::encode(&address.bytes());
+            Some("$".to_owned() + &mac)
+        }
+        None => None,
     }
 }
