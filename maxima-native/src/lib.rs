@@ -26,6 +26,7 @@ use maxima::{
 };
 
 use tokio::{runtime::Runtime, sync::Mutex};
+use maxima::core::auth::execute_connect_token;
 
 pub const ERR_SUCCESS: usize = 0;
 pub const ERR_UNKNOWN: usize = 1;
@@ -190,12 +191,21 @@ pub extern "C" fn maxima_login(runtime: *mut *mut Runtime, token_out: *mut *mut 
         return ERR_CHECK_LE;
     }
 
-    let token = result.unwrap();
-    if token.is_none() {
+    let context = result.unwrap();
+    if context.is_none() {
         return ERR_LOGIN_FAILED;
     }
 
-    let raw_token = CString::new(token.unwrap());
+    let context = context.unwrap();
+    let token = rt.block_on( async {
+        execute_connect_token(&context).await
+    });
+
+    if token.is_err() {
+        return ERR_LOGIN_FAILED;
+    }
+
+    let raw_token = CString::new(token.unwrap().access_token());
     if raw_token.is_err() {
         set_last_error(raw_token.err().unwrap().into());
         return ERR_CHECK_LE;
