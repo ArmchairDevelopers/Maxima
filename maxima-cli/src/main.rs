@@ -140,8 +140,9 @@ async fn startup() -> Result<()> {
         } else {
             access_token.to_owned()
         };
-        
-        let code = execute_auth_exchange(&&access_token, "JUNO_PC_CLIENT", &auth_context, "code").await?;
+
+        auth_context.set_access_token(&access_token);
+        let code = execute_auth_exchange(&auth_context, "JUNO_PC_CLIENT", "code").await?;
         auth_context.set_code(&code);
     } else {
         let result = begin_oauth_login_flow(&mut auth_context).await;
@@ -155,7 +156,7 @@ async fn startup() -> Result<()> {
         error!("Login failed!");
         return Ok(());
     }
-    
+
     let token_res = execute_connect_token(&auth_context).await;
     if token_res.is_err() {
         error!("Login failed: {}", token_res.err().unwrap().to_string());
@@ -305,8 +306,10 @@ async fn print_account_info(maxima_arc: Arc<Mutex<Maxima>>) -> Result<()> {
 async fn create_auth_code(maxima_arc: Arc<Mutex<Maxima>>, client_id: &str) -> Result<()> {
     let maxima = maxima_arc.lock().await;
 
-    let auth_code =
-        execute_auth_exchange(&maxima.access_token(), client_id, &AuthContext::new()?, "code").await?;
+    let mut context = AuthContext::new()?;
+    context.set_access_token(maxima.access_token());
+
+    let auth_code = execute_auth_exchange(&context, client_id, "code").await?;
     info!("Auth Code for {}: {}", client_id, auth_code);
     Ok(())
 }

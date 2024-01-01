@@ -16,12 +16,15 @@ use super::{
 };
 
 pub async fn execute_auth_exchange<'a>(
-    access_token: &str,
-    client_id: &str,
     auth_context: &AuthContext<'a>,
+    client_id: &str,
     mut response_type: &str,
 ) -> Result<String> {
-    let url: String = auth_context.nucleus_auth_url(client_id, Some(access_token))?;
+    if auth_context.access_token().is_none() {
+        bail!("To execute an auth exchange you must provide an access token in the auth context");
+    }
+
+    let url: String = auth_context.nucleus_auth_url(client_id, response_type)?;
 
     let client = Client::builder()
         .redirect(redirect::Policy::none())

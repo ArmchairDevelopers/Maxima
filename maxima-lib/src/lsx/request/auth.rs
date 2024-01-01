@@ -14,12 +14,15 @@ pub async fn handle_auth_code_request(
     state: LockedConnectionState,
     request: LSXGetAuthCode,
 ) -> Result<Option<LSXResponseType>> {
-    let access_token = state.write().await.access_token().await;
-
     let client_id = request.attr_ClientId;
     info!("Retrieving authorization code for '{}'", client_id);
 
-    let auth_code = execute_auth_exchange(&access_token, &client_id, &AuthContext::new()?, "code")
+    let mut context = AuthContext::new()?;
+
+    let access_token = state.write().await.access_token().await;
+    context.set_access_token(&access_token);
+
+    let auth_code = execute_auth_exchange(&context, &client_id, "code")
         .await
         .unwrap();
 

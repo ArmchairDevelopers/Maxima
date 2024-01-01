@@ -210,7 +210,7 @@ service_layer_type!(GameImagesRequest, {
     locale: String,
 });
 
-service_layer_enum!(GameType, { DigitalFullGame, BaseGame, PrereleaseGame });
+service_layer_enum!(GameType, { DigitalFullGame, DigitalExtraContent, BaseGame, PrereleaseGame });
 
 service_layer_enum!(Storefront, {
     Ea,
