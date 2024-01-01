@@ -110,8 +110,6 @@ impl MaximaThread {
             let request = rx1.recv()?;
             match request {
                 MaximaLibRequest::LoginRequestOauth => {
-                    println!("Oauth login");
-
                     let maxima = maxima_arc.lock().await;
 
                     {
@@ -126,7 +124,7 @@ impl MaximaThread {
                     let lmessage = MaximaLibResponse::LoginResponse(InteractThreadLoginResponse {
                         res: Some(user.player().as_ref().unwrap().display_name().to_owned()),
                     });
-                    
+
                     tx1.send(lmessage)?;
                     
                     take_foreground_focus().unwrap();
