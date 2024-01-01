@@ -17,7 +17,7 @@ use maxima::{
         self,
         ecommerce::request_offer_data,
         service_layer::{
-            send_service_request, ServiceGetUserPlayerRequest, ServiceUser, ServiceUserGameProduct,
+            ServiceGetUserPlayerRequest, ServiceUser, ServiceUserGameProduct,
             SERVICE_REQUEST_GETUSERPLAYER,
         },
         Maxima, MaximaEvent,
@@ -81,40 +81,52 @@ impl MaximaThread {
     }
 
     async fn run(rx1: Receiver<MaximaLibRequest>, tx1: Sender<MaximaLibResponse>, ctx: &Context) -> Result<()> {
-        let mut maxima_arc: Option<Arc<Mutex<Maxima>>> = None;
+        let maxima_arc: Arc<Mutex<Maxima>> = Maxima::new()?;
+
+        {
+            let maxima = maxima_arc.lock().await;
+            // if maxima.start_lsx(maxima_arc.clone()).await.is_ok() {
+            //     info!("LSX started");
+            // } else {
+            //     info!("LSX failed to start!");
+            // }
+
+            let mut auth_storage = maxima.auth_storage().lock().await;
+            let logged_in = auth_storage.logged_in().await?;
+            if logged_in {
+                drop(auth_storage);
+
+                let user = maxima.local_user().await?;
+                let lmessage = MaximaLibResponse::LoginResponse(InteractThreadLoginResponse {
+                    res: Some(user.player().as_ref().unwrap().display_name().to_owned()),
+                });
+
+                tx1.send(lmessage)?;
+            }
+        }
 
         let mut ui_ctx = ctx.clone();
         'outer: loop {
             let request = rx1.recv()?;
             match request {
                 MaximaLibRequest::LoginRequestOauth => {
-                    let mut context = AuthContext::new()?;
-                    let result = login::begin_oauth_login_flow(&mut context).await?;
-                    let token = execute_connect_token(&context).await.expect("Token exchange failed");
-                    let token = token.access_token().to_owned();
-                    let user: ServiceUser = send_service_request(
-                        token.as_ref(),
-                        SERVICE_REQUEST_GETUSERPLAYER,
-                        ServiceGetUserPlayerRequest {},
-                    )
-                    .await
-                    .unwrap();
+                    println!("Oauth login");
 
+                    let maxima = maxima_arc.lock().await;
+
+                    {
+                        let mut auth_storage = maxima.auth_storage().lock().await;
+                        let mut context = AuthContext::new()?;
+                        login::begin_oauth_login_flow(&mut context).await?;
+                        let token_res = execute_connect_token(&context).await?;
+                        auth_storage.add_account(&token_res).await?;
+                    }
+
+                    let user = maxima.local_user().await?;
                     let lmessage = MaximaLibResponse::LoginResponse(InteractThreadLoginResponse {
                         res: Some(user.player().as_ref().unwrap().display_name().to_owned()),
                     });
-
-                    let local_maxima_arc = Maxima::new()?;
-                    {
-                        let mut maxima = local_maxima_arc.lock().await;
-                        maxima.set_access_token(token);
-                        if maxima.start_lsx(local_maxima_arc.clone()).await.is_ok() {
-                            info!("LSX started");
-                        } else {
-                            info!("LSX failed to start!");
-                        }
-                    }
-                    maxima_arc = Some(local_maxima_arc);
+                    
                     tx1.send(lmessage)?;
                     
                     take_foreground_focus().unwrap();
@@ -124,174 +136,179 @@ impl MaximaThread {
                 },
                 MaximaLibRequest::GetGamesRequest => {
                     println!("recieved request to load games");
-                    if let Some(maxima) = maxima_arc.clone() {
-                        let maxima = maxima.lock().await;
-                        let owned_games = maxima.owned_games(1).await.unwrap();
-                        println!("{:?}", owned_games);
-                        if let Some(games_list) = owned_games.owned_game_products() {
-                            for game in games_list.items() {
-                                // includes EA play titles, but also lesser editions of owned games
-                                /* !game.product.game_product_user.ownership_methods.contains(&ServiceOwnershipMethod::XgpVault) */
-                                if true {
-                                    let has_hero = fs::metadata(format!("./res/{}/hero.jpg",game.product().game_slug().clone())).is_ok();
-                                    let has_logo = fs::metadata(format!("./res/{}/logo.png",game.product().game_slug().clone())).is_ok();
-                                    let images: Option<ServiceGame> = // TODO: make it a result
-                                        if 
-                                           !has_hero
-                                        || !has_logo
-                                        { //game hasn't been cached yet
-                                            // TODO: image downloading
-                                            send_service_request(&maxima.access_token(), SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder::default().should_fetch_context_image(!has_logo).should_fetch_backdrop_images(!has_hero).game_slug(game.product().game_slug().clone()).locale(maxima.locale().short_str().to_owned()).build()?).await?
-                                        } else { None };
+                    let maxima = maxima_arc.lock().await;
+                    let logged_in = maxima.auth_storage().lock().await.current().is_some();
+                    if !logged_in {
+                        println!("Ignoring request to load games, not logged in.");
+                        continue;
+                    }
 
-                                // TODO:: there's probably a cleaner way to do this
-                                info!("jank ass shit incoming frfrfrfrfrfrfrfr");
-                                
-                                let logo_url_option: Option<String> =
-                                if let Some(img) = &images {
-                                    if let Some(logos) = &img.primary_logo() {
-                                        if let Some(largest_logo) = &logos.largest_image() {
-                                            Some(largest_logo.path().clone())
-                                        } else {
-                                            error!("Failed to get largest ServiceImage logo for {}", game.product().game_slug().clone());
-                                            None
-                                        }
+                    let owned_games = maxima.owned_games(1).await.unwrap();
+                    println!("{:?}", owned_games);
+                    if let Some(games_list) = owned_games.owned_game_products() {
+                        for game in games_list.items() {
+                            // includes EA play titles, but also lesser editions of owned games
+                            /* !game.product.game_product_user.ownership_methods.contains(&ServiceOwnershipMethod::XgpVault) */
+                            if true {
+                                let has_hero = fs::metadata(format!("./res/{}/hero.jpg",game.product().game_slug().clone())).is_ok();
+                                let has_logo = fs::metadata(format!("./res/{}/logo.png",game.product().game_slug().clone())).is_ok();
+                                let images: Option<ServiceGame> = // TODO: make it a result
+                                    if 
+                                        !has_hero
+                                    || !has_logo
+                                    { //game hasn't been cached yet
+                                        // TODO: image downloading
+                                        maxima.service_layer().request(SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder::default().should_fetch_context_image(!has_logo).should_fetch_backdrop_images(!has_hero).game_slug(game.product().game_slug().clone()).locale(maxima.locale().short_str().to_owned()).build()?).await?
+                                    } else { None };
+
+                            // TODO:: there's probably a cleaner way to do this
+                            info!("jank ass shit incoming frfrfrfrfrfrfrfr");
+                            
+                            let logo_url_option: Option<String> =
+                            if let Some(img) = &images {
+                                if let Some(logos) = &img.primary_logo() {
+                                    if let Some(largest_logo) = &logos.largest_image() {
+                                        Some(largest_logo.path().clone())
                                     } else {
-                                        error!("Failed to get ServiceImageRendition logos for {}", game.product().game_slug().clone());
+                                        error!("Failed to get largest ServiceImage logo for {}", game.product().game_slug().clone());
                                         None
                                     }
                                 } else {
-                                    // There used to be an error here, however the only way to get here is if the game's assets are already cached
+                                    error!("Failed to get ServiceImageRendition logos for {}", game.product().game_slug().clone());
                                     None
-                                };
+                                }
+                            } else {
+                                // There used to be an error here, however the only way to get here is if the game's assets are already cached
+                                None
+                            };
 
-                                let game_logo: Option<Arc<GameImage>> = 
-                                if let Some(logo_url) = logo_url_option {
-                                    info!("sending GameImage struct for {}", game.product().game_slug().clone());
-                                    Some(GameImage {
+                            let game_logo: Option<Arc<GameImage>> = 
+                            if let Some(logo_url) = logo_url_option {
+                                info!("sending GameImage struct for {}", game.product().game_slug().clone());
+                                Some(GameImage {
+                                    retained: None,
+                                    renderable: None,
+                                    fs_path: format!("./res/{}/logo.png",game.product().game_slug().clone()),
+                                    url: logo_url,
+                                    size: vec2(0.0, 0.0)
+                                }.into())
+                            } else if has_logo {
+                                // override, we don't ask EA for the logo if we have it on disk, but that creates a condition where we tell the UI we don't have it, but what we mean is we didn't look for it on EA's servers
+                                Some(GameImage {
+                                    retained: None,
+                                    renderable: None,
+                                    fs_path: format!("./res/{}/logo.png",game.product().game_slug().clone()),
+                                    url: String::new(),
+                                    size: vec2(0.0, 0.0)
+                                }.into())
+                            } else {
+                                None
+                            };
+
+                                let game = GameInfo {
+                                    slug: game.product().game_slug().clone(),
+                                    name: game.product().name().clone(),
+                                    offer: game.origin_offer_id().clone(),
+                                    icon: None,
+                                    icon_renderable: None,
+                                    hero: GameImage {
                                         retained: None,
                                         renderable: None,
-                                        fs_path: format!("./res/{}/logo.png",game.product().game_slug().clone()),
-                                        url: logo_url,
-                                        size: vec2(0.0, 0.0)
-                                    }.into())
-                                } else if has_logo {
-                                    // override, we don't ask EA for the logo if we have it on disk, but that creates a condition where we tell the UI we don't have it, but what we mean is we didn't look for it on EA's servers
-                                    Some(GameImage {
-                                        retained: None,
-                                        renderable: None,
-                                        fs_path: format!("./res/{}/logo.png",game.product().game_slug().clone()),
-                                        url: String::new(),
-                                        size: vec2(0.0, 0.0)
-                                    }.into())
-                                } else {
-                                    None
-                                };
-
-                                    let game = GameInfo {
-                                        slug: game.product().game_slug().clone(),
-                                        name: game.product().name().clone(),
-                                        offer: game.origin_offer_id().clone(),
-                                        icon: None,
-                                        icon_renderable: None,
-                                        hero: GameImage {
-                                            retained: None,
-                                            renderable: None,
-                                            fs_path: format!("./res/{}/hero.jpg",game.product().game_slug().clone()),
-                                            url: if let Some(img) = &images {
-                                                if let Some(pack) = &img.pack_art() {
-                                                    if let Some(img) = &pack.aspect_2x1_image() {
-                                                        info!("Setting hero path for {} to {:?}", game.product().game_slug().clone(), img.path().clone());
-                                                        img.path().clone()
-                                                    } else if let Some(img) = &pack.aspect_16x9_image() {
-                                                        info!("Setting hero path for {} to {:?}", game.product().game_slug().clone(), img.path().clone());
-                                                        img.path().clone()
-                                                    } else if let Some(img) = &pack.largest_image() {
-                                                        info!("Setting hero path for {} to {:?}", game.product().game_slug().clone(), img.path().clone());
-                                                        img.path().clone()
-                                                    } else {
-                                                        error!("Failed to get hero path for {}", game.product().game_slug().clone());
-                                                        String::new()
-                                                    }
+                                        fs_path: format!("./res/{}/hero.jpg",game.product().game_slug().clone()),
+                                        url: if let Some(img) = &images {
+                                            if let Some(pack) = &img.pack_art() {
+                                                if let Some(img) = &pack.aspect_2x1_image() {
+                                                    info!("Setting hero path for {} to {:?}", game.product().game_slug().clone(), img.path().clone());
+                                                    img.path().clone()
+                                                } else if let Some(img) = &pack.aspect_16x9_image() {
+                                                    info!("Setting hero path for {} to {:?}", game.product().game_slug().clone(), img.path().clone());
+                                                    img.path().clone()
+                                                } else if let Some(img) = &pack.largest_image() {
+                                                    info!("Setting hero path for {} to {:?}", game.product().game_slug().clone(), img.path().clone());
+                                                    img.path().clone()
                                                 } else {
-                                                    error!("Failed to get pack art for {}", game.product().game_slug().clone());
+                                                    error!("Failed to get hero path for {}", game.product().game_slug().clone());
                                                     String::new()
                                                 }
                                             } else {
-                                                error!("Failed to get pack art image container for {}", game.product().game_slug().clone());
+                                                error!("Failed to get pack art for {}", game.product().game_slug().clone());
                                                 String::new()
-                                            },
-                                            size: vec2(0.0, 0.0)
-                                        }.into(),
-                                        logo: game_logo,
-                                        time: 0,
-                                        achievements_unlocked: 0,
-                                        achievements_total: 0,
-                                        installed: false,
-                                        path: String::new(),
-                                        mods: None,
-                                        tab: crate::GameInfoTab::Achievements
-                                    };
-
-                                    let res = MaximaLibResponse::GameInfoResponse(
-                                        InteractThreadGameListResponse {
-                                            game,
-                                            idx: 0,
-                                            total: *games_list.total_count() as usize,
+                                            }
+                                        } else {
+                                            error!("Failed to get pack art image container for {}", game.product().game_slug().clone());
+                                            String::new()
                                         },
-                                    );
-                                    tx1.send(res)?;
+                                        size: vec2(0.0, 0.0)
+                                    }.into(),
+                                    logo: game_logo,
+                                    time: 0,
+                                    achievements_unlocked: 0,
+                                    achievements_total: 0,
+                                    installed: false,
+                                    path: String::new(),
+                                    mods: None,
+                                    tab: crate::GameInfoTab::Achievements
+                                };
 
-                                    egui::Context::request_repaint(&ctx);
-                                }
+                                let res = MaximaLibResponse::GameInfoResponse(
+                                    InteractThreadGameListResponse {
+                                        game,
+                                        idx: 0,
+                                        total: *games_list.total_count() as usize,
+                                    },
+                                );
+                                tx1.send(res)?;
+
+                                egui::Context::request_repaint(&ctx);
                             }
                         }
-                    } else {
-                        println!("Ignoring request to load games, not logged in.");
                     }
                 }
                 MaximaLibRequest::StartGameRequest(offer_id) => {
-                    if let Some(maxima) = maxima_arc.clone() {
-                        println!("got request to start game {:?}", offer_id);
-                        let maybe_path: Option<String> = if offer_id.eq("Origin.OFR.50.0001456") {
-                            Some(
-                                "H:\\SteamLibrary\\steamapps\\common\\Titanfall2\\Titanfall2.exe"
-                                    .to_owned(),
-                            )
-                        } else if offer_id.eq("Origin.OFR.50.0000739") {
-                            Some(
-                                "H:\\SteamLibrary\\steamapps\\common\\Titanfall\\Titanfall.exe"
-                                    .to_owned(),
-                            )
-                        } else if offer_id.eq("Origin.OFR.50.0002688") {
-                            Some(
-                                "F:\\Games\\ea\\Anthem\\Anthem.exe"
-                                    .to_owned(),
-                            )
-                        } else if offer_id.eq("Origin.OFR.50.0002148") {
-                            Some(
-                                "/home/battledash/games/battlefront/starwarsbattlefrontii.exe"
-                                    .to_owned(),
-                            )
-                        } else {
-                            None
-                        };
-                        let maybe_args: Vec<String> = if offer_id.eq("Origin.OFR.50.0001456") {
-                            vec!["-windowed".to_string(), "-novid".to_string()]
-                        } else if offer_id.eq("Origin.OFR.50.0000739") {
-                            vec!["-windowed".to_string(), "-novid".to_string()]
-                        } else {
-                            vec![]
-                        };
-
-                        let result =
-                            launch::start_game(&offer_id, maybe_path, maybe_args, maxima.clone())
-                                .await;
-                        if result.is_err() {
-                            println!("Failed to start game! Reason: {}", result.err().unwrap());
-                        }
-                    } else {
+                    let maxima = maxima_arc.lock().await;
+                    let logged_in = maxima.auth_storage().lock().await.current().is_some();
+                    if !logged_in {
                         println!("Ignoring request to start game, not logged in.");
+                        continue;
+                    }
+
+                    println!("got request to start game {:?}", offer_id);
+                    let maybe_path: Option<String> = if offer_id.eq("Origin.OFR.50.0001456") {
+                        Some(
+                            "H:\\SteamLibrary\\steamapps\\common\\Titanfall2\\Titanfall2.exe"
+                                .to_owned(),
+                        )
+                    } else if offer_id.eq("Origin.OFR.50.0000739") {
+                        Some(
+                            "H:\\SteamLibrary\\steamapps\\common\\Titanfall\\Titanfall.exe"
+                                .to_owned(),
+                        )
+                    } else if offer_id.eq("Origin.OFR.50.0002688") {
+                        Some(
+                            "F:\\Games\\ea\\Anthem\\Anthem.exe"
+                                .to_owned(),
+                        )
+                    } else if offer_id.eq("Origin.OFR.50.0002148") {
+                        Some(
+                            "/home/battledash/games/battlefront/starwarsbattlefrontii.exe"
+                                .to_owned(),
+                        )
+                    } else {
+                        None
+                    };
+                    let maybe_args: Vec<String> = if offer_id.eq("Origin.OFR.50.0001456") {
+                        vec!["-windowed".to_string(), "-novid".to_string()]
+                    } else if offer_id.eq("Origin.OFR.50.0000739") {
+                        vec!["-windowed".to_string(), "-novid".to_string()]
+                    } else {
+                        vec![]
+                    };
+
+                    let result =
+                        launch::start_game(&offer_id, maybe_path, maybe_args, maxima_arc.clone())
+                            .await;
+                    if result.is_err() {
+                        println!("Failed to start game! Reason: {}", result.err().unwrap());
                     }
                 }
                 MaximaLibRequest::BitchesRequest => {

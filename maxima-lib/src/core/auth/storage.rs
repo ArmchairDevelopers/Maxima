@@ -28,7 +28,7 @@ pub struct AuthAccount {
 }
 
 impl AuthAccount {
-    pub async fn from_token_response(response: &TokenResponse) -> Result<Self> {
+    async fn from_token_response(response: &TokenResponse) -> Result<Self> {
         let client = Client::new();
 
         let secs_since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -70,7 +70,7 @@ impl AuthAccount {
         Ok(true)
     }
 
-    pub async fn refresh(&mut self) {
+    async fn refresh(&mut self) {
         todo!();
     }
 }
@@ -84,7 +84,7 @@ pub struct AuthStorage {
 pub type LockedAuthStorage = Arc<Mutex<AuthStorage>>;
 
 impl AuthStorage {
-    pub fn load() -> Result<LockedAuthStorage> {
+    pub(crate) fn load() -> Result<LockedAuthStorage> {
         let file = maxima_dir()?.join(FILE);
         if !file.exists() {
             return Ok(Arc::new(Mutex::new(Self::default())));
@@ -94,7 +94,7 @@ impl AuthStorage {
         Ok(Arc::new(Mutex::new(toml::from_str(&data)?)))
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub(crate) fn save(&self) -> Result<()> {
         let file = maxima_dir()?.join(FILE);
         fs::write(file, toml::to_string(&self)?)?;
         Ok(())

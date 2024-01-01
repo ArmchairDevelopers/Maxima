@@ -140,10 +140,7 @@ pub async fn login_flow(login_override: Option<String>) -> Result<TokenResponse>
         let code = execute_auth_exchange(&auth_context, "JUNO_PC_CLIENT", "code").await?;
         auth_context.set_code(&code);
     } else {
-        let result = begin_oauth_login_flow(&mut auth_context).await;
-        if result.is_err() {
-            bail!("Login failed: {}", result.err().unwrap().to_string());
-        }
+        begin_oauth_login_flow(&mut auth_context).await?
     };
 
     if auth_context.code().is_none() {
