@@ -19,7 +19,7 @@ pub async fn handle_auth_code_request(
 
     let mut context = AuthContext::new()?;
 
-    let access_token = state.write().await.access_token().await;
+    let access_token = state.write().await.access_token().await?;
     context.set_access_token(&access_token);
 
     let auth_code = execute_auth_exchange(&context, &client_id, "code")

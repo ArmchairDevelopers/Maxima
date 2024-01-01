@@ -3,6 +3,7 @@ pub mod hardware;
 pub mod login;
 pub mod pc_sign;
 pub mod storage;
+pub mod token_info;
 
 use anyhow::{bail, Result};
 use context::AuthContext;
@@ -75,7 +76,7 @@ pub async fn execute_auth_exchange<'a>(
 pub struct TokenResponse {
     access_token: String,
     token_type: String,
-    expires_in: u32,
+    expires_in: u64,
     refresh_token: String,
 }
 
