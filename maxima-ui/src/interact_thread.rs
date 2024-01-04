@@ -8,7 +8,7 @@ use std::{
         mpsc::{Receiver, Sender},
         Arc,
     },
-    vec::Vec, fs,
+    vec::Vec, fs, any::Any, panic,
 };
 
 use maxima::{
@@ -19,9 +19,9 @@ use maxima::{
         launch,
         Maxima,
         service_layer::{
-            ServiceGame, SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder
+            ServiceGame, SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder, SERVICE_REQUEST_GAMESYSTEMREQUIREMENTS, ServiceGameSystemRequirementsBuilder, ServiceGameSystemRequirements, ServiceSystemRequirements, ServiceGameSystemRequirementsRequestBuilder, ServiceLayerGraphQLRequest
         },
-        clients::JUNO_PC_CLIENT_ID
+        clients::JUNO_PC_CLIENT_ID, concurrency::execute_batch_concurrent
     },
     util::native::{
         maxima_dir,
@@ -30,7 +30,7 @@ use maxima::{
 };
 use maxima::core::auth::nucleus_connect_token;
 
-use crate::{GameInfo, GameImage};
+use crate::{GameInfo, UIImage, GameDetails, GameUIImages, game_info_image_handler::{load_uiimage, GameImageType}, GameUIImagesWrapper, GameDetailsWrapper};
 
 pub struct InteractThreadLoginResponse {
     pub success: bool,
@@ -43,10 +43,23 @@ pub struct InteractThreadGameListResponse {
     pub total: usize, // total games
 }
 
+pub struct InteractThreadGameDetailsResponse {
+    pub slug: String,
+    pub response: Result<GameDetails>
+}
+
+pub struct InteractThreadGameUIImagesResponse {
+    pub slug: String,
+    pub response: Result<GameUIImages>
+}
+
 pub enum MaximaLibRequest {
     LoginRequestOauth,
     LoginRequestUserPass(String, String),
     GetGamesRequest,
+    GetGamesRequestLegacy,
+    GetGameImagesRequest(String),
+    GetGameDetailsRequest(String),
     StartGameRequest(String),
     BitchesRequest,
     ShutdownRequest,
@@ -55,6 +68,9 @@ pub enum MaximaLibRequest {
 pub enum MaximaLibResponse {
     LoginResponse(InteractThreadLoginResponse),
     GameInfoResponse(InteractThreadGameListResponse),
+    GameDetailsResponse(InteractThreadGameDetailsResponse),
+    GameUIImagesResponse(InteractThreadGameUIImagesResponse),
+    InteractionThreadDiedResponse,
 }
 
 pub struct MaximaThread {
@@ -68,8 +84,11 @@ impl MaximaThread {
         let (tx1, rx0) = std::sync::mpsc::channel();
         let context = ctx.clone();
         tokio::task::spawn(async move {
+            let die_fallback_transmittter = tx1.clone();
+            //panic::set_hook(Box::new( |_| {}));
             let result = MaximaThread::run(rx1, tx1, &context).await;
             if result.is_err() {
+                let _ = die_fallback_transmittter.send(MaximaLibResponse::InteractionThreadDiedResponse);
                 panic!("Interact thread failed! {}", result.err().unwrap());
             } else {
                 info!("Interact thread shut down")
@@ -106,6 +125,7 @@ impl MaximaThread {
         }
 
         'outer: loop {
+            debug!("maxima thread alive!");
             let request = rx1.recv()?;
             match request {
                 MaximaLibRequest::LoginRequestOauth => {
@@ -201,14 +221,45 @@ impl MaximaThread {
                     }
 
                     let owned_games = maxima.owned_games(1).await.unwrap();
+                    if let Some(games) = owned_games.owned_game_products() {
+                        for game in games.items() {
+                            let game_info = GameInfo {
+                                slug: game.product().game_slug().clone(),
+                                offer: game.origin_offer_id().clone(),
+                                name: game.product().name().clone(),
+                                images: GameUIImagesWrapper::Unloaded,
+                                details: GameDetailsWrapper::Unloaded
+                            };
+                            let res = MaximaLibResponse::GameInfoResponse(
+                                InteractThreadGameListResponse {
+                                    game: game_info,
+                                    idx: 0,
+                                    total: *games.total_count() as usize,
+                                },
+                            );
+                            tx1.send(res)?;
+
+                            egui::Context::request_repaint(&ctx);
+
+                        }
+                    }
+                },
+                MaximaLibRequest::GetGamesRequestLegacy => {/*
+                    debug!("recieved legacy request to load games");
+                    let maxima = maxima_arc.lock().await;
+                    let logged_in = maxima.auth_storage().lock().await.current().is_some();
+                    if !logged_in {
+                        info!("Ignoring request to load games, not logged in.");
+                        continue;
+                    }
+
+                    let owned_games = maxima.owned_games(1).await.unwrap();
                     debug!("{:?}", owned_games);
                     if let Some(games_list) = owned_games.owned_game_products() {
                         for game in games_list.items() {
                             let slug = game.product().game_slug();
                             let game_hero = maxima_dir().unwrap().join("cache/ui/images/").join(&slug).join("hero.jpg");
                             let game_logo = maxima_dir().unwrap().join("cache/ui/images/").join(&slug).join("logo.png");
-                            // includes EA play titles, but also lesser editions of owned games
-                            /* !game.product.game_product_user.ownership_methods.contains(&ServiceOwnershipMethod::XgpVault) */
                             if true {
                                 let has_hero = fs::metadata(&game_hero).is_ok();
                                 let has_logo = fs::metadata(&game_logo).is_ok();
@@ -220,6 +271,7 @@ impl MaximaThread {
                                         // TODO: image downloading
                                         maxima.service_layer().request(SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder::default().should_fetch_context_image(!has_logo).should_fetch_backdrop_images(!has_hero).game_slug(game.product().game_slug().clone()).locale(maxima.locale().short_str().to_owned()).build()?).await?
                                     } else { None };
+                            //maxima.service_layer().request(SERVICE_REQUEST_GAMESYSTEMREQUIREMENTS, variables)
 
                             // TODO:: there's probably a cleaner way to do this
                             debug!("jank ass shit incoming frfrfrfrfrfrfrfr");
@@ -242,23 +294,19 @@ impl MaximaThread {
                                 None
                             };
 
-                            let game_logo: Option<Arc<GameImage>> = 
+                            let game_logo: Option<Arc<UIImage>> = 
                             if let Some(logo_url) = logo_url_option {
                                 debug!("sending GameImage struct for {}", &slug);
-                                Some(GameImage {
+                                Some(UIImage {
                                     retained: None,
                                     renderable: None,
-                                    _fs_path: game_logo.to_str().unwrap().to_string().clone(),
-                                    url: logo_url,
                                     size: vec2(0.0, 0.0)
                                 }.into())
                             } else if has_logo {
                                 // override, we don't ask EA for the logo if we have it on disk, but that creates a condition where we tell the UI we don't have it, but what we mean is we didn't look for it on EA's servers
-                                Some(GameImage {
+                                Some(UIImage {
                                     retained: None,
                                     renderable: None,
-                                    _fs_path: game_logo.to_str().unwrap().to_string().clone(),
-                                    url: String::new(),
                                     size: vec2(0.0, 0.0)
                                 }.into())
                             } else {
@@ -269,6 +317,7 @@ impl MaximaThread {
                                     slug: game.product().game_slug().clone(),
                                     name: game.product().name().clone(),
                                     offer: game.origin_offer_id().clone(),
+                                    details_available: true,
                                     //icon: None,
                                     icon_renderable: None,
                                     hero: GameImage {
@@ -308,6 +357,10 @@ impl MaximaThread {
                                     path: String::new(),
                                     //mods: None,
                                     //tab: crate::GameInfoTab::Achievements
+                                    system_requirements_min: "*OS:* Windows 10\n".to_string(),
+                                    system_requirements_rec: "*OS:* Arch Linux\n".to_string(),
+                                    images: todo!(),
+                                    details: todo!(),
                                 };
 
                                 let res = MaximaLibResponse::GameInfoResponse(
@@ -322,8 +375,129 @@ impl MaximaThread {
                                 egui::Context::request_repaint(&ctx);
                             }
                         }
-                    }
-                }
+                    }*/
+                },
+                MaximaLibRequest::GetGameImagesRequest(slug) => {
+                    debug!("got request to load game images for {:?}", slug);
+                    let game_hero = maxima_dir().unwrap().join("cache/ui/images/").join(&slug).join("hero.jpg");
+                    let game_logo = maxima_dir().unwrap().join("cache/ui/images/").join(&slug).join("logo.png");
+                    let has_hero = fs::metadata(&game_hero).is_ok();
+                    let has_logo = fs::metadata(&game_logo).is_ok();
+                    let images: Option<ServiceGame> = // TODO: make it a result
+                        if !has_hero || !has_logo { //game hasn't been cached yet
+                            let maxima = maxima_arc.lock().await;
+                            maxima.service_layer().request(SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder::default().should_fetch_context_image(!has_logo).should_fetch_backdrop_images(!has_hero).game_slug(slug.clone()).locale(maxima.locale().short_str().to_owned()).build()?).await?
+                        } else { None };
+                    let hero_url: Option<String> =
+                        if has_hero {
+                            debug!("Using cached hero image for {:?}", slug);
+                            None
+                        } else {
+                            if let Some(imgs) = &images {
+                                if let Some(pack) = &imgs.key_art() {
+                                    if let Some(img) = &pack.aspect_2x1_image() {
+                                        debug!("Setting hero image of {:?} to {:?}", slug, img);
+                                        Some(img.path().clone())
+                                    } else if let Some(img) = &pack.aspect_16x9_image() {
+                                        debug!("Setting hero image of {:?} to {:?}", slug, img);
+                                        Some(img.path().clone())
+                                    } else {
+                                        error!("Hero image not found for {:?}", slug);
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        let logo_url: Option<String> =
+                        if has_logo {
+                            debug!("Using cached logo for {:?}", slug);
+                            None
+                        } else {
+                            if let Some(imgs) = &images {
+                                if let Some(logos) = &imgs.primary_logo() {
+                                    if let Some(img) = &logos.largest_image() {
+                                        debug!("Setting logo of {:?} to {:?}", slug, img);
+                                        Some(img.path().clone())
+                                    } else {
+                                        debug!("Logo does not exist for {:?}", slug);
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        let ctx = ctx.clone();
+                        let is_logo = logo_url.is_some() || has_logo;
+                        let channel = tx1.clone();
+                    tokio::task::spawn(async move {
+                        // this looks weird but i was going to flip them anyway, heroes are always bigger, and putting the await inside of the optional logo makes sense
+                        let hero = load_uiimage(slug.clone(), GameImageType::Hero, if has_hero { None } else { hero_url }, ctx.clone());
+                        let logo = load_uiimage(slug.clone(), GameImageType::Logo, if has_logo { None } else { logo_url }, ctx.clone());
+                        let hero = hero.await;
+                        let logo = logo.await;
+                        
+
+                        if hero.is_ok() {
+                            let res = MaximaLibResponse::GameUIImagesResponse( InteractThreadGameUIImagesResponse {
+                                slug: slug.clone(),
+                                response: Ok(GameUIImages {
+                                    logo: if is_logo { Some(logo.expect("no logo").into()) } else { None },
+                                    hero: hero.expect("no hero").into(),
+                                })
+                            });
+                            debug!("sending {}'s GameUIImages back to UI", &slug);
+                            let _ = channel.send(res);
+                            egui::Context::request_repaint(&ctx);
+                        } else {
+                            if !hero.is_ok() {
+                                error!("hero image not ok");
+                            }
+                        }
+                    });
+                    tokio::task::yield_now().await; // LMAO
+                },
+                MaximaLibRequest::GetGameDetailsRequest(slug) => {
+
+                    let maxima = maxima_arc.lock().await;
+                    
+                    let yeah = maxima.service_layer().request(SERVICE_REQUEST_GAMESYSTEMREQUIREMENTS, ServiceGameSystemRequirementsRequestBuilder::default().slug(slug.clone()).locale(maxima.locale().short_str().to_owned()).build()?);
+                    let yeah: ServiceGameSystemRequirements = yeah.await?;
+
+                    //TODO: parse async
+
+                    let min = yeah.system_requirements()[0].minimum().to_string()
+                    .replace("<br>", "")
+                    .replace("<b>", "*")
+                    .replace("</b>", "*")
+                    ;
+                    let rec = yeah.system_requirements()[0].recommended().to_string()
+                    .replace("<br>", "")
+                    .replace("<b>", "*")
+                    .replace("</b>", "*")
+                    ;
+
+                    let res = MaximaLibResponse::GameDetailsResponse(InteractThreadGameDetailsResponse {
+                        slug: slug.clone(),
+                        response: Ok(GameDetails {
+                            time: 0,
+                            achievements_unlocked: 0,
+                            achievements_total: 12,
+                            path: String::new(),
+                            system_requirements_min: min,
+                            system_requirements_rec: rec,
+                        })
+                    });
+                    let _ = tx1.send(res);
+
+                    //todo!()
+                },
                 MaximaLibRequest::StartGameRequest(offer_id) => {
                     let maxima = maxima_arc.lock().await;
                     let logged_in = maxima.auth_storage().lock().await.current().is_some();

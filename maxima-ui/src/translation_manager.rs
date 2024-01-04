@@ -38,7 +38,8 @@ pub struct LocalizedProfileMenu {
 #[derive(Deserialize)]
 pub struct LocalizedGamesView {
     pub toolbar : LocalizedGamesViewToolbar,
-    pub main : LocalizedGamesViewMain
+    pub main : LocalizedGamesViewMain,
+    pub details : LocalizedGamesViewDetails,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +83,12 @@ pub struct LocalizedGamesViewMain {
     pub playtime : String,
     pub achievements : String,
     pub no_loaded_games : String
+}
+
+#[derive(Deserialize)]
+pub struct LocalizedGamesViewDetails {
+    pub min_system_req : String,
+    pub rec_system_req : String,
 }
 
 #[derive(Deserialize)]
