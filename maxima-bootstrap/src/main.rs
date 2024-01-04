@@ -18,15 +18,42 @@ mod macos;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    handle_launch().await
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn handle_launch() -> Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
 
     let result = run(&args[1..]).await;
+    print_result(args, result);
 
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+async fn handle_launch() -> Result<()> {
+    use cacao::appkit::App;
+
+    use crate::macos::MaximaBootstrapApp;
+
+    let handle = tokio::runtime::Handle::current();
+    App::new(
+        "dev.armchairdevelopers.MaximaBootstrap",
+        MaximaBootstrapApp::new(handle),
+    )
+    .run();
+
+    Ok(())
+}
+
+pub(crate) fn print_result(mut args: Vec<String>, result: &Result<bool>) {
     if cfg!(debug_assertions) || std::env::var("MAXIMA_DEBUG").is_ok() {
         args.remove(0);
         println!("Args: {:?}", &args);
 
         let str_result = result
+            .as_ref()
             .map_err(|e| {
                 let source = e.source();
                 let error_str = if source.is_some() {
@@ -44,22 +71,6 @@ async fn main() -> Result<()> {
         // Pause terminal
         //std::io::Read::read(&mut std::io::stdin(), &mut [0]).unwrap();
     }
-
-    #[cfg(target_os = "macos")]
-    {
-        use cacao::appkit::App;
-
-        use crate::macos::MaximaBootstrapApp;
-
-        let handle = tokio::runtime::Handle::current();
-        App::new(
-            "dev.armchairdevelopers.MaximaBootstrap",
-            MaximaBootstrapApp::new(handle),
-        )
-        .run();
-    }
-
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -96,14 +107,21 @@ fn platform_launch(args: BootstrapLaunchArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run(args: &[String]) -> Result<()> {
+async fn run(args: &[String]) -> Result<bool> {
     let len = args.len();
     if len == 1 {
         let arg = &args[0];
+
+        if arg == "--noop" {
+            return Ok(true);
+        }
+
         if arg.starts_with("link2ea") {
             // TODO
             bail!("link2ea not yet implemented!");
-        } else if arg.starts_with("origin2") {
+        }
+
+        if arg.starts_with("origin2") {
             let url = Url::parse(arg)?;
             let query = querystring::querify(url.query().unwrap());
             let _offer_id = query.iter().find(|(x, _)| *x == "offerIds").unwrap().1;
@@ -125,27 +143,36 @@ async fn run(args: &[String]) -> Result<()> {
             child.env("KYBER_INTERFACE_PORT", "3005");
             child.args(["--mode", "launch", "--offer-id", "Origin.OFR.50.0002148"]);
             child.spawn()?.wait()?;
-        } else if arg.starts_with("qrc") {
+
+            return Ok(true);
+        }
+
+        if arg.starts_with("qrc") {
             let query = arg.split("login_successful.html?").collect::<Vec<&str>>()[1];
             reqwest::get(format!("http://127.0.0.1:31033/auth?{}", query)).await?;
+
+            return Ok(true);
         }
-        return Ok(());
+
+        return Ok(false);
     }
 
     if len > 1 {
         let command = &args[0];
-        match command.as_str() {
+        let handled = match command.as_str() {
             "launch" => {
                 let decoded = general_purpose::STANDARD.decode(&args[1])?;
                 let launch_args: BootstrapLaunchArgs = serde_json::from_slice(&decoded)?;
                 platform_launch(launch_args)?;
+
+                true
             }
-            _ => (),
-        }
-        return Ok(());
+            _ => false,
+        };
+        return Ok(handled);
     }
 
     service_setup()?;
 
-    Ok(())
+    Ok(false)
 }
