@@ -2,7 +2,7 @@
 
 //extern crate windows_service;
 
-use std::{env::{self, current_exe}, process::Command};
+use std::{env::current_exe, process::Command};
 
 use anyhow::{bail, Result};
 
@@ -11,14 +11,23 @@ use maxima::core::launch::BootstrapLaunchArgs;
 use url::Url;
 
 #[cfg(windows)]
-use maxima::util::service::{register_service, is_service_valid};
+use maxima::util::service::{is_service_valid, register_service};
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut args: Vec<String> = env::args().collect();
-    let result = run(&args).await;
+    handle_launch().await
+}
 
-    if cfg!(debug_assertions) || env::var("MAXIMA_DEBUG").is_ok() {
+#[cfg(not(target_os = "macos"))]
+async fn handle_launch() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().collect();
+
+    let result = run(&args[1..]).await;
+
+    if cfg!(debug_assertions) || std::env::var("MAXIMA_DEBUG").is_ok() {
         args.remove(0);
         println!("Args: {:?}", &args);
 
@@ -40,6 +49,22 @@ async fn main() -> Result<()> {
         // Pause terminal
         //std::io::Read::read(&mut std::io::stdin(), &mut [0]).unwrap();
     }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+async fn handle_launch() -> Result<()> {
+    use cacao::appkit::App;
+
+    use crate::macos::MaximaBootstrapApp;
+
+    let handle = tokio::runtime::Handle::current();
+    App::new(
+        "dev.armchairdevelopers.MaximaBootstrap",
+        MaximaBootstrapApp::new(handle),
+    )
+    .run();
 
     Ok(())
 }
@@ -78,10 +103,10 @@ fn platform_launch(args: BootstrapLaunchArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run(args: &Vec<String>) -> Result<()> {
+async fn run(args: &[String]) -> Result<()> {
     let len = args.len();
-    if len == 2 {
-        let arg = &args[1];
+    if len == 1 {
+        let arg = &args[0];
         if arg.starts_with("link2ea") {
             // TODO
             bail!("link2ea not yet implemented!");
@@ -90,10 +115,20 @@ async fn run(args: &Vec<String>) -> Result<()> {
             let query = querystring::querify(url.query().unwrap());
             let _offer_id = query.iter().find(|(x, _)| *x == "offerIds").unwrap().1;
             let cmd_params = query.iter().find(|(x, _)| *x == "cmdParams").unwrap().1;
-            
+
             let mut child = Command::new(current_exe()?.with_file_name("maxima-cli.exe"));
-            child.env("MAXIMA_LAUNCH_ARGS", urlencoding::decode(cmd_params)?.into_owned().replace("\\\"", "\""));
-            println!("{}", urlencoding::decode(cmd_params)?.into_owned().replace("\\\"", "\""));
+            child.env(
+                "MAXIMA_LAUNCH_ARGS",
+                urlencoding::decode(cmd_params)?
+                    .into_owned()
+                    .replace("\\\"", "\""),
+            );
+            println!(
+                "{}",
+                urlencoding::decode(cmd_params)?
+                    .into_owned()
+                    .replace("\\\"", "\"")
+            );
             child.env("KYBER_INTERFACE_PORT", "3005");
             child.args(["--mode", "launch", "--offer-id", "Origin.OFR.50.0002148"]);
             child.spawn()?.wait()?;
@@ -103,9 +138,9 @@ async fn run(args: &Vec<String>) -> Result<()> {
         }
         return Ok(());
     }
-    
-    if len > 2 {
-        let command = &args[1];
+
+    if len > 1 {
+        let command = &args[0];
         match command.as_str() {
             "launch" => {
                 let decoded = general_purpose::STANDARD.decode(&args[2])?;
@@ -116,7 +151,7 @@ async fn run(args: &Vec<String>) -> Result<()> {
         }
         return Ok(());
     }
-    
+
     service_setup()?;
 
     Ok(())
