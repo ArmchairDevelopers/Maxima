@@ -583,6 +583,7 @@ impl eframe::App for DemoEguiApp {
                             }
                         }
                     }
+                    ctx.request_repaint();
                 },
                 interact_thread::MaximaLibResponse::GameUIImagesResponse(res) => {
                     debug!("Got UIImages back from the interact thread");
