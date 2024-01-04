@@ -1643,15 +1643,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "erased-serde"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55d05712b2d8d88102bc9868020c9e5c7a1f5527c452b9b97450a1d006140ba7"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "errno"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2764,7 +2755,6 @@ dependencies = [
  "directories",
  "dll-syringe",
  "enable-ansi-support",
- "erased-serde 0.4.2",
  "filetime",
  "flate2",
  "futures",
@@ -5081,7 +5071,7 @@ version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0b9f3feef403a50d4d67e9741a6d8fc688bcbb4e4f31bd4aab72cc690284394"
 dependencies = [
- "erased-serde 0.3.28",
+ "erased-serde",
  "serde",
  "serde_fmt",
 ]

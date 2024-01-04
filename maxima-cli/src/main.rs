@@ -20,7 +20,7 @@ use maxima::{
 use maxima::core::{
     auth::{nucleus_connect_token, TokenResponse},
     clients::JUNO_PC_CLIENT_ID,
-    LockedMaxima,
+    LockedMaxima, service_layer::{SERVICE_REQUEST_GETBASICPLAYER, ServiceGetBasicPlayerRequestBuilder, ServicePlayer},
 };
 use maxima::{
     content::{zip::ZipFile, ContentService},
@@ -57,8 +57,13 @@ enum Mode {
     AccountInfo,
     CreateAuthCode {
         #[arg(long)]
-        client_id: Option<String>,
+        client_id: String,
     },
+    GetUserById {
+        #[arg(long)]
+        user_id: String,
+    },
+    TestRTMConnection
 }
 
 #[derive(Parser, Debug)]
@@ -205,7 +210,9 @@ async fn startup() -> Result<()> {
         Mode::Launch{game_path, game_args, offer_id} => start_game(&offer_id.as_ref().expect("Please pass an Origin Offer ID with `--offer-id`. You can obtain one through the `list-games` mode"), game_path, game_args, maxima_arc.clone()).await,
         Mode::ListGames => list_games(maxima_arc.clone()).await,
         Mode::AccountInfo => print_account_info(maxima_arc.clone()).await,
-        Mode::CreateAuthCode{client_id} => create_auth_code(maxima_arc.clone(), &client_id.unwrap()).await,
+        Mode::CreateAuthCode{client_id} => create_auth_code(maxima_arc.clone(), &client_id).await,
+        Mode::GetUserById { user_id } => get_user_by_id(maxima_arc.clone(), &user_id).await,
+        Mode::TestRTMConnection => test_rtm_connection(maxima_arc.clone()).await,
     }?;
 
     Ok(())
@@ -323,6 +330,28 @@ async fn create_auth_code(maxima_arc: LockedMaxima, client_id: &str) -> Result<(
 
     let auth_code = execute_auth_exchange(&context, client_id, "code").await?;
     info!("Auth Code for {}: {}", client_id, auth_code);
+    Ok(())
+}
+
+async fn get_user_by_id(maxima_arc: LockedMaxima, user_id: &str) -> Result<()> {
+    let maxima = maxima_arc.lock().await;
+
+    let player: ServicePlayer = maxima.service_layer().request(SERVICE_REQUEST_GETBASICPLAYER, 
+        ServiceGetBasicPlayerRequestBuilder::default()
+            .pd(user_id.to_string())
+            .build()?).await?;
+
+    info!("Name: {}", player.display_name());
+    Ok(())
+}
+
+async fn test_rtm_connection(maxima_arc: LockedMaxima) -> Result<()> {
+    let mut maxima = maxima_arc.lock().await;
+    maxima.rtm_client().connect().await?;
+    maxima.rtm_client().login().await?;
+    drop(maxima);
+
+    while true {}
     Ok(())
 }
 

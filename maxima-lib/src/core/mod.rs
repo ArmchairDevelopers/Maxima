@@ -35,7 +35,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     lsx::{self, types::LSXRequestType},
-    util::native::maxima_dir,
+    util::native::maxima_dir, rtm::RealTimeMessagingClient,
 };
 
 use self::{
@@ -79,6 +79,9 @@ pub struct Maxima {
     lsx_connections: u16,
 
     #[getter(skip)]
+    rtm_client: RealTimeMessagingClient,
+
+    #[getter(skip)]
     request_cache: DynamicCache<String>,
 
     #[getter(skip)]
@@ -88,7 +91,7 @@ pub struct Maxima {
 pub type LockedMaxima = Arc<Mutex<Maxima>>;
 
 impl Maxima {
-    pub fn new() -> Result<Arc<Mutex<Self>>> {
+    pub fn new() -> Result<LockedMaxima> {
         let lsx_port = if let Ok(lsx_port) = env::var("MAXIMA_LSX_PORT") {
             lsx_port.parse::<u16>().unwrap()
         } else {
@@ -112,12 +115,13 @@ impl Maxima {
             lsx_port,
             lsx_event_callback: None,
             lsx_connections: 0,
+            rtm_client: RealTimeMessagingClient::new(),
             request_cache,
             pending_events: Vec::new(),
         })))
     }
 
-    pub async fn start_lsx(&self, maxima: Arc<Mutex<Maxima>>) -> Result<()> {
+    pub async fn start_lsx(&self, maxima: LockedMaxima) -> Result<()> {
         let lsx_port = self.lsx_port;
 
         tokio::spawn(async move {
@@ -269,6 +273,10 @@ impl Maxima {
         create_dir_all(&dir)?;
 
         Ok(dir.join(format!("{}_{}x{}.jpg", id, width, height)))
+    }
+
+    pub fn rtm_client(&mut self) -> &mut RealTimeMessagingClient {
+        &mut self.rtm_client
     }
 
     pub fn set_lsx_port(&mut self, port: u16) {
