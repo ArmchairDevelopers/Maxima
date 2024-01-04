@@ -473,12 +473,14 @@ impl MaximaThread {
                     //TODO: parse async
 
                     let min = yeah.system_requirements()[0].minimum().to_string()
-                    .replace("<br>", "")
+                    .replace("\n", "")
+                    .replace("<br>", "\n")
                     .replace("<b>", "*")
                     .replace("</b>", "*")
                     ;
                     let rec = yeah.system_requirements()[0].recommended().to_string()
-                    .replace("<br>", "")
+                    .replace("\n", "")
+                    .replace("<br>", "\n")
                     .replace("<b>", "*")
                     .replace("</b>", "*")
                     ;
@@ -495,8 +497,7 @@ impl MaximaThread {
                         })
                     });
                     let _ = tx1.send(res);
-
-                    //todo!()
+                    egui::Context::request_repaint(&ctx);
                 },
                 MaximaLibRequest::StartGameRequest(offer_id) => {
                     let maxima = maxima_arc.lock().await;
