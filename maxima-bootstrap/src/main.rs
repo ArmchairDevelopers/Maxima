@@ -18,11 +18,6 @@ mod macos;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    handle_launch().await
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn handle_launch() -> Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
 
     let result = run(&args[1..]).await;
@@ -50,21 +45,19 @@ async fn handle_launch() -> Result<()> {
         //std::io::Read::read(&mut std::io::stdin(), &mut [0]).unwrap();
     }
 
-    Ok(())
-}
+    #[cfg(target_os = "macos")]
+    {
+        use cacao::appkit::App;
 
-#[cfg(target_os = "macos")]
-async fn handle_launch() -> Result<()> {
-    use cacao::appkit::App;
+        use crate::macos::MaximaBootstrapApp;
 
-    use crate::macos::MaximaBootstrapApp;
-
-    let handle = tokio::runtime::Handle::current();
-    App::new(
-        "dev.armchairdevelopers.MaximaBootstrap",
-        MaximaBootstrapApp::new(handle),
-    )
-    .run();
+        let handle = tokio::runtime::Handle::current();
+        App::new(
+            "dev.armchairdevelopers.MaximaBootstrap",
+            MaximaBootstrapApp::new(handle),
+        )
+        .run();
+    }
 
     Ok(())
 }
@@ -82,7 +75,7 @@ fn service_setup() -> Result<()> {
 
 #[cfg(not(windows))]
 fn service_setup() -> Result<()> {
-    unimplemented!();
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -132,7 +125,7 @@ async fn run(args: &[String]) -> Result<()> {
             child.env("KYBER_INTERFACE_PORT", "3005");
             child.args(["--mode", "launch", "--offer-id", "Origin.OFR.50.0002148"]);
             child.spawn()?.wait()?;
-        } else {
+        } else if arg.starts_with("qrc") {
             let query = arg.split("login_successful.html?").collect::<Vec<&str>>()[1];
             reqwest::get(format!("http://127.0.0.1:31033/auth?{}", query)).await?;
         }
