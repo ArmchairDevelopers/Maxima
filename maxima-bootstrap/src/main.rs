@@ -16,23 +16,17 @@ use maxima::util::service::{is_service_valid, register_service};
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(not(target_os = "macos"))]
 #[tokio::main]
 async fn main() -> Result<()> {
-    handle_launch().await
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn handle_launch() -> Result<()> {
-    let mut args: Vec<String> = std::env::args().collect();
-
-    let result = run(&args[1..]).await;
-    print_result(args, &result);
+    let _ = handle_launch_args().await?;
 
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-async fn handle_launch() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     use cacao::appkit::App;
 
     use crate::macos::MaximaBootstrapApp;
@@ -47,9 +41,12 @@ async fn handle_launch() -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn print_result(mut args: Vec<String>, result: &Result<bool>) {
+async fn handle_launch_args() -> Result<bool> {
+    let mut args: Vec<String> = std::env::args().collect();
+    args.remove(0);
+
+    let result = run(&args).await;
     if cfg!(debug_assertions) || std::env::var("MAXIMA_DEBUG").is_ok() {
-        args.remove(0);
         println!("Args: {:?}", &args);
 
         let str_result = result
@@ -71,6 +68,8 @@ pub(crate) fn print_result(mut args: Vec<String>, result: &Result<bool>) {
         // Pause terminal
         //std::io::Read::read(&mut std::io::stdin(), &mut [0]).unwrap();
     }
+
+    result
 }
 
 #[cfg(windows)]

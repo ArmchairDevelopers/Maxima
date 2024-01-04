@@ -1,7 +1,7 @@
 use cacao::appkit::{App, AppDelegate};
 use url::Url;
 
-use crate::{print_result, run};
+use crate::{handle_launch_args, run};
 
 pub struct MaximaBootstrapApp {
     rt: tokio::runtime::Handle,
@@ -16,12 +16,7 @@ impl MaximaBootstrapApp {
 impl AppDelegate for MaximaBootstrapApp {
     fn did_finish_launching(&self) {
         self.rt.spawn(async {
-            let args: Vec<String> = std::env::args().collect();
-
-            let result = run(&args[1..]).await;
-            print_result(args, &result);
-
-            if let Ok(true) = result {
+            if let Ok(true) = handle_launch_args().await {
                 App::terminate();
             }
         });
