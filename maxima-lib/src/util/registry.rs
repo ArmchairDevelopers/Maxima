@@ -166,10 +166,7 @@ pub fn set_up_registry() -> Result<()> {
 
     use log::warn;
 
-    let bin = bootstrap_path()
-        .join("Contents")
-        .join("MacOS")
-        .join("maxima-bootstrap");
+    let bin = bootstrap_path();
 
     if !bin.try_exists()? {
         warn!(
@@ -209,6 +206,7 @@ fn register_custom_protocol(protocol: &str, name: &str, executable: &str) -> Res
         &format!("x-scheme-handler/{}", protocol),
         &desktop_file_name,
     )?;
+
     Ok(())
 }
 
@@ -301,6 +299,9 @@ pub fn bootstrap_path() -> PathBuf {
         .join("bundle")
         .join("osx")
         .join("MaximaBootstrap.app")
+        .join("Contents")
+        .join("MacOS")
+        .join("maxima-bootstrap")
 }
 
 #[cfg(unix)]

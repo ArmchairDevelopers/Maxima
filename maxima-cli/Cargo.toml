@@ -39,3 +39,4 @@ maxima-resources = { path = "../maxima-resources" }
 [[bin]]
 name = "maxima-cli"
 path = "src/main.rs"
+

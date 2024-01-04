@@ -143,7 +143,7 @@ async fn run(args: &[String]) -> Result<()> {
         let command = &args[0];
         match command.as_str() {
             "launch" => {
-                let decoded = general_purpose::STANDARD.decode(&args[2])?;
+                let decoded = general_purpose::STANDARD.decode(&args[1])?;
                 let launch_args: BootstrapLaunchArgs = serde_json::from_slice(&decoded)?;
                 platform_launch(launch_args)?;
             }
