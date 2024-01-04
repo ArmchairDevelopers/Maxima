@@ -50,4 +50,4 @@ path = "src/main.rs"
 [package.metadata.bundle]
 name = "MaximaBootstrap"
 identifier = "dev.armchairdevelopers.MaximaBootstrap"
-osx_url_schemes = ["qrc", "linkn2ea", "origin2"]
+osx_url_schemes = ["qrc", "link2ea", "origin2"]
