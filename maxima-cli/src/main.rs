@@ -17,10 +17,13 @@ use maxima::{
     util::service::{is_service_running, is_service_valid, register_service_user, start_service},
 };
 
-use maxima::core::{
-    auth::{nucleus_connect_token, TokenResponse},
-    clients::JUNO_PC_CLIENT_ID,
-    LockedMaxima,
+use maxima::{
+    content::downloader::ZipDownloader,
+    core::{
+        auth::{nucleus_connect_token, TokenResponse},
+        clients::JUNO_PC_CLIENT_ID,
+        LockedMaxima,
+    },
 };
 use maxima::{
     content::{zip::ZipFile, ContentService},
@@ -293,10 +296,18 @@ async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
     info!("URL: {}", url.url());
 
     let manifest = ZipFile::fetch(&url.url()).await?;
-    info!("Entries: {}", manifest.entries().len());
 
-    for ele in manifest.entries() {
-        info!("File: {}", ele.name());
+    let downloader = ZipDownloader::new(&url.url()).await?;
+    info!("Entries: {}", downloader.manifest().entries().len());
+
+    for ele in downloader.manifest().entries() {
+        // info!("File: {}", ele.name());
+
+        if ele.name() == "__Installer/installerdata.xml" {
+            let data = downloader.download_single_file(ele).await?;
+
+            info!("installerdata.xml: {:?}", data);
+        }
     }
 
     Ok(())
