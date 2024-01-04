@@ -26,7 +26,7 @@ async fn handle_launch() -> Result<()> {
     let mut args: Vec<String> = std::env::args().collect();
 
     let result = run(&args[1..]).await;
-    print_result(args, result);
+    print_result(args, &result);
 
     Ok(())
 }
