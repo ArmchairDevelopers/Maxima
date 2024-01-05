@@ -230,9 +230,8 @@ pub fn game_view_details_panel(app : &mut DemoEguiApp, ui: &mut Ui) {
 
                   ui.strong("Frac");
                   ui.label(format!("{:?}",app.game_view_frac));
-                  ui.heading("ngl this looks clean as hell");
 
-                  ui.allocate_space(vec2(0.0,32.0));
+                  ui.allocate_space(vec2(0.0,16.0));
 
                   
                   let req_width = (ui.available_size_before_wrap().x - 5.0) / 2.0;
