@@ -1,18 +1,23 @@
-use std::{sync::Arc, time::Duration};
+use std::{sync::Arc, time::{Duration, UNIX_EPOCH, SystemTime}};
 
 use anyhow::Result;
 use futures::{stream::SplitSink, SinkExt, StreamExt};
+use log::{info, warn, debug};
 use prost::{
     bytes::{Buf, BufMut, Bytes, BytesMut},
     Message,
 };
 use reqwest::Url;
+use serde::{Serialize, Deserialize};
 use tokio::{net::TcpStream, sync::Mutex};
 use tokio_tungstenite::{connect_async, tungstenite, MaybeTlsStream, WebSocketStream};
 
+use crate::core::auth::storage::LockedAuthStorage;
+
 use super::proto::{
-    communication_v1::Body, BasicPresenceType, Communication, CommunicationV1, LoginRequestV3,
-    PlatformV1, Player, PresenceSubscribeV1, PresenceUpdateV1, UserType, RichPresenceV1, RichPresenceType, HeartbeatV1, SessionCleanupV1,
+    communication_v1::Body, BasicPresenceType, Communication, CommunicationV1, HeartbeatV1,
+    LoginRequestV3, PlatformV1, Player, PresenceSubscribeV1, PresenceUpdateV1, RichPresenceType,
+    RichPresenceV1, SessionCleanupV1, UserType,
 };
 
 macro_rules! make_rtm_body {
@@ -21,20 +26,34 @@ macro_rules! make_rtm_body {
     };
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientVersion {
+    client_type: String,
+    version: String,
+    integrations: String,
+}
+
 pub struct RealTimeMessagingConnection {
+    auth: LockedAuthStorage,
     writer: SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, tungstenite::Message>,
+    request_index: u32,
 }
 
 pub type LockedRealTimeMessagingConnection = Arc<Mutex<RealTimeMessagingConnection>>;
 
 impl RealTimeMessagingConnection {
-    pub async fn new() -> Result<LockedRealTimeMessagingConnection> {
+    pub async fn new(auth: LockedAuthStorage) -> Result<LockedRealTimeMessagingConnection> {
         let url = Url::parse("wss://rtm.tnt-ea.com:8095/websocket").unwrap();
 
         let (ws_stream, _) = connect_async(url).await?;
         let (writer, read) = ws_stream.split();
 
-        let locked = Arc::new(Mutex::new(Self { writer }));
+        let locked = Arc::new(Mutex::new(Self {
+            auth,
+            writer,
+            request_index: 0,
+        }));
 
         let locked_copy = locked.clone();
         tokio::task::spawn(async move {
@@ -47,21 +66,39 @@ impl RealTimeMessagingConnection {
 
                 let data_backup = bytes.clone();
 
-                log::info!("Got message {}/{}", bytes.len(), size);
+                debug!("Got RTM message {}/{}", bytes.len(), size);
                 let communication = Communication::decode(bytes).unwrap();
-                log::info!("Message: {:?}", communication);
+                info!("Message: {:?}", communication);
 
                 let body = communication.v1.unwrap().body;
                 if body.is_none() {
                     std::fs::write("rtm_data", data_backup).unwrap();
-                    log::warn!("Null RTM response, write the data to rtm_data!");
+                    warn!("Null RTM response, write the data to rtm_data!");
                     return;
                 }
 
                 match body.unwrap() {
                     Body::Success(success) => {
+                        if success.body.is_none() {
+                            return;
+                        }
+
                         match success.body.unwrap() {
-                            crate::rtm::proto::success_v1::Body::LoginV3Response(_) => {
+                            crate::rtm::proto::success_v1::Body::LoginV3Response(response) => {
+                                for ele in response.connected_sessions {
+                                    let platform = PlatformV1::try_from(ele.platform).unwrap();
+                                    if platform != PlatformV1::Pc {
+                                        continue;
+                                    }
+
+                                    locked_copy
+                                        .lock()
+                                        .await
+                                        .session_cleanup(&ele.session_key)
+                                        .await
+                                        .unwrap();
+                                }
+
                                 locked_copy
                                     .lock()
                                     .await
@@ -72,15 +109,6 @@ impl RealTimeMessagingConnection {
                                     .await
                                     .unwrap();
                                 log::info!("Sent subscribe");
-
-                                // We have to expire our old sessions or else they'll "log out" after we log in and we'll be offline to everyone
-                                // Wtf?
-                                locked_copy
-                                    .lock()
-                                    .await
-                                    .session_cleanup("origin:1011285312028:-840290673")
-                                    .await
-                                    .unwrap();
 
                                 locked_copy
                                     .lock()
@@ -103,12 +131,7 @@ impl RealTimeMessagingConnection {
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;
 
-                locked_copy2
-                    .lock()
-                    .await
-                    .heartbeat()
-                    .await
-                    .unwrap();
+                locked_copy2.lock().await.heartbeat().await.unwrap();
             }
         });
 
@@ -116,12 +139,16 @@ impl RealTimeMessagingConnection {
     }
 
     pub async fn send_request(&mut self, request: Body) -> Result<()> {
+        let secs_since_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+
         let communication = Communication {
             v1: Some(CommunicationV1 {
-                request_id: "test-request-1".to_owned(),
+                request_id: format!("c-{}-{}-{}", self.request_index, secs_since_epoch, secs_since_epoch),
                 body: Some(request),
             }),
         };
+
+        self.request_index += 1;
 
         let mut buf = BytesMut::new();
         buf.put_i32(communication.encoded_len() as i32);
@@ -135,14 +162,33 @@ impl RealTimeMessagingConnection {
     }
 
     pub async fn login_request(&mut self) -> Result<()> {
+        let token = self
+            .auth
+            .lock()
+            .await
+            .access_token()
+            .await
+            .unwrap()
+            .unwrap()
+            .to_owned();
+
+        let version = format!("{}-{}-mxa", env!("CARGO_CRATE_NAME"), env!("CARGO_PKG_VERSION"));
+        info!("Connecting to RTM with version {}", version);
+
+        let client_version = ClientVersion {
+            client_type: "Client".to_owned(),
+            version,
+            integrations: "".to_owned(),
+        };
+
         self.send_request(make_rtm_body!(LoginRequestV3, LoginRequestV3, {
-            token: "".to_owned(),
+            token,
             reconnect: false,
-            heartbeat: false,
+            heartbeat: true,
             user_type: UserType::Nucleus as i32,
             product_id: "origin".to_owned(),
-            platform: PlatformV1::Web as i32,
-            client_version: "{\"clientType\":\"ClientWeb\",\"version\":\"juno-spa-0.0.1-77658-m284b31458-mxa\",\"integrations\":\"LoginV3\"}".to_owned(),
+            platform: PlatformV1::Pc as i32,
+            client_version: serde_json::to_string(&client_version)?,
             //session_key: Some("origin:1011285312028:-1089447619".to_owned()),
             session_key: None,
             //force_disconnect_session_key: Some("origin:1011285312028:1350763344".to_owned()),
@@ -178,12 +224,14 @@ impl RealTimeMessagingConnection {
     }
 
     pub async fn heartbeat(&mut self) -> Result<()> {
-        self.send_request(make_rtm_body!(Heartbeat, HeartbeatV1, {})).await
+        self.send_request(make_rtm_body!(Heartbeat, HeartbeatV1, {}))
+            .await
     }
 
     pub async fn session_cleanup(&mut self, session_key: &str) -> Result<()> {
         self.send_request(make_rtm_body!(SessionCleanupV1, SessionCleanupV1, {
             session_key: session_key.to_owned()
-        })).await
+        }))
+        .await
     }
 }
