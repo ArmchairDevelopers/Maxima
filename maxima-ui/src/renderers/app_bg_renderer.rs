@@ -129,7 +129,7 @@ impl ABGUnsafe {
             gl.blend_func(glow::FUNC_ADD, glow::ONE_MINUS_SRC_ALPHA);
             */
             //gl.draw_arrays(glow::TRIANGLES, 6, 6);
-            gl.draw_arrays(glow::TRIANGLES, 0, 6);
+            gl.draw_arrays(glow::TRIANGLES, 0, 12);
         }
     }
 }

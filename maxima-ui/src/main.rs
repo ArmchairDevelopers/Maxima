@@ -17,7 +17,6 @@ use egui::{
 use egui_extras::{RetainedImage, Size, StripBuilder};
 use egui_glow::glow;
 
-use game_info_image_handler::{GameImageHandler, GameImageType};
 use interact_thread::MaximaThread;
 
 use app_bg_renderer::AppBgRenderer;
@@ -41,6 +40,8 @@ use views::{
 
 mod fs;
 mod views;
+pub mod util;
+pub mod bridge;
 
 mod game_info_image_handler;
 mod interact_thread;
@@ -116,7 +117,7 @@ enum InProgressLoginType {
 #[derive(Clone)]
 pub struct UIImage {
     /// Holds the actual texture data
-    retained: Arc<RetainedImage>,
+    _retained: Arc<RetainedImage>,
     /// Pass to egui to render
     renderable: TextureId,
     /// width and height of the image, in pixels
@@ -743,7 +744,7 @@ impl eframe::App for DemoEguiApp {
                 if self.critical_bg_thread_crashed {
                     let mut warning_margin = Margin::same(0.0 - APP_MARGIN.x);
                     warning_margin.bottom = APP_MARGIN.y;
-                    let fr = egui::Frame::default()
+                    egui::Frame::default()
                     .fill(Color32::RED)
                     .outer_margin(warning_margin)
                     .show(ui, |ui| {

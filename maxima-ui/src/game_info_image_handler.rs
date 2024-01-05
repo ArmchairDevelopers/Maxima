@@ -1,15 +1,10 @@
-use anyhow::Error;
 use egui::Context;
 use tokio::fs::File;
 use tokio::io;
 use std::fs;
-use std::sync::Arc;
-use std::sync::mpsc::Receiver;
-use std::sync::mpsc::Sender;
 
 use std::result::Result::Ok;
 use anyhow::{bail, Result};
-use egui::TextureId;
 use core::slice::SlicePattern;
 use log::{debug, error, info};
 
@@ -22,28 +17,6 @@ pub enum GameImageType {
   Hero,
   Logo,
 }
-
-#[derive(Clone)]
-struct ImageRequest {
-  game_slug : String,
-  image_type : GameImageType,
-  _fs_path : Option<String>,
-  url : Option<String>,
-}
-
-pub struct ImageResponse {
-  pub game_slug : String,
-  pub image_type : GameImageType,
-  pub image : Arc<UIImage>,
-}
-
-pub struct GameImageHandler {
-  pub rx : Receiver<ImageResponse>,
-  tx : Sender<ImageRequest>,
-  requests : Vec<ImageRequest>,
-  loader_thread : tokio::task::JoinHandle<()>
-}
-
 pub async fn load_uiimage(slug: String, diff: GameImageType, url: Option<String>, ctx: Context) -> Result<UIImage>{
   let cache_folder = maxima_dir().unwrap().join("cache/ui/images").join(&slug);
   let file_name = match diff {
@@ -86,7 +59,7 @@ pub async fn load_uiimage(slug: String, diff: GameImageType, url: Option<String>
     Ok(UIImage {
       renderable: img.texture_id(&ctx),
       size: img.size_vec2(),
-      retained: img.into(),
+      _retained: img.into(),
     })
   } else {
     bail!("could not load from FS")
