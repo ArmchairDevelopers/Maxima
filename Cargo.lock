@@ -2819,6 +2819,7 @@ dependencies = [
  "clap 4.3.8",
  "directories",
  "enable-ansi-support",
+ "futures",
  "hex",
  "inquire",
  "is_elevated",
