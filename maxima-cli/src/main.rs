@@ -301,13 +301,14 @@ async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
     info!("Entries: {}", downloader.manifest().entries().len());
 
     for ele in downloader.manifest().entries() {
-        // info!("File: {}", ele.name());
+        info!("File: {}", ele.name());
+        downloader.download_single_file(ele).await?;
 
-        if ele.name() == "__Installer/installerdata.xml" {
-            let data = downloader.download_single_file(ele).await?;
-
-            info!("installerdata.xml: {:?}", data);
-        }
+        // if ele.name() == "__Installer/installerdata.xml" {
+        //     let data = downloader.download_single_file(ele).await?;
+        //
+        //     info!("installerdata.xml: {:?}", data);
+        // }
     }
 
     Ok(())
