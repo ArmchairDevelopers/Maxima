@@ -29,8 +29,6 @@ pub struct InteractThreadLoginResponse {
 
 pub struct InteractThreadGameListResponse {
     pub game: GameInfo,
-    pub idx: usize,   // what game out of the total is this
-    pub total: usize, // total games
 }
 
 pub struct InteractThreadGameDetailsResponse {

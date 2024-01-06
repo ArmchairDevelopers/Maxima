@@ -4,7 +4,7 @@ use std::{fs, sync::Arc, path::PathBuf};
 use tokio::fs::File;
 use tokio::io;
 
-use anyhow::{bail, Error, Result};
+use anyhow::{bail, Result};
 use core::slice::SlicePattern;
 use log::{debug, error, info};
 use std::result::Result::Ok;
@@ -28,27 +28,24 @@ pub enum GameImageType {
     Logo,
 }
 
-pub async fn write_image_at_url_to_file(url: String, file_name: &PathBuf) -> Result<()>{
+pub async fn download_image(url: String, file_name: &PathBuf) -> Result<()>{
     info!("Downloading image at {:?}", &url);
     let result = reqwest::get(&url).await;
-
     if result.is_err() {
         bail!("Failed to download {}! Reason: {:?}", &url, &result);
     }
-    let body= result?.bytes().await?;
-    let file = File::create(&file_name).await;
 
+    let body = result?.bytes().await?;
+    let file = File::create(&file_name).await;
     if file.is_err() {
         bail!("Failed to create {:?}! Reason: {:?}", &file_name, &file);
     }
 
-    let copy_result = io::copy(&mut body.as_slice(), &mut file?).await;
-    if copy_result.is_ok() {
-        debug!("Copied file!")
-    } else {
-        error!("Failed to copy file! Reason: {:?}", copy_result.err())
+    if let Err(err) = io::copy(&mut body.as_slice(), &mut file?).await {
+        error!("Failed to copy file! Reason: {:?}", err)
     }
 
+    debug!("Copied file!");
     Ok(())
 }
 
@@ -79,7 +76,7 @@ impl UIImage {
                 bail!("file does not exist on disk, and a URL was not provided to retrieve it from!");
             }
 
-            write_image_at_url_to_file(url.unwrap(), &file_name).await?;
+            download_image(url.unwrap(), &file_name).await?;
         }
 
         let fs_load = ImageLoader::load_from_fs(&file_name.to_str().unwrap());

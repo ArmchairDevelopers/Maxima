@@ -1,4 +1,4 @@
-use anyhow::{Error, Ok, Result};
+use anyhow::{Error, Ok, Result, bail};
 use egui::Context;
 use log::{debug, info};
 use maxima::core::Maxima;
@@ -19,29 +19,29 @@ pub async fn get_games_request(
     let maxima = maxima_arc.lock().await;
     let logged_in = maxima.auth_storage().lock().await.current().is_some();
     if !logged_in {
-        info!("Ignoring request to load games, not logged in.");
-        return Err(Error::msg("Not logged in."));
+        bail!("Ignoring request to load games, not logged in.");
     }
 
     let owned_games = maxima.owned_games(1).await.unwrap();
-    if let Some(games) = owned_games.owned_game_products() {
-        for game in games.items() {
-            let game_info = GameInfo {
-                slug: game.product().game_slug().clone(),
-                offer: game.origin_offer_id().clone(),
-                name: game.product().name().clone(),
-                images: GameUIImagesWrapper::Unloaded,
-                details: GameDetailsWrapper::Unloaded,
-            };
-            let res = MaximaLibResponse::GameInfoResponse(InteractThreadGameListResponse {
-                game: game_info,
-                idx: 0,
-                total: *games.total_count() as usize,
-            });
-            channel.send(res)?;
+    let owned_game_products = owned_games.owned_game_products();
+    if owned_game_products.is_none() {
+        return Ok(());
+    }
 
-            egui::Context::request_repaint(&ctx);
-        }
+    for game in owned_game_products.as_ref().unwrap().items() {
+        let game_info = GameInfo {
+            slug: game.product().game_slug().clone(),
+            offer: game.origin_offer_id().clone(),
+            name: game.product().name().clone(),
+            images: GameUIImagesWrapper::Unloaded,
+            details: GameDetailsWrapper::Unloaded,
+        };
+        let res = MaximaLibResponse::GameInfoResponse(InteractThreadGameListResponse {
+            game: game_info,
+        });
+        channel.send(res)?;
+
+        egui::Context::request_repaint(&ctx);
     }
     Ok(())
 }

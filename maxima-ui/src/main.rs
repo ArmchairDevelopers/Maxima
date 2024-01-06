@@ -138,6 +138,7 @@ pub enum GameUIImagesWrapper {
     Available(GameUIImages),
 }
 
+#[derive(PartialEq, Clone)]
 pub struct GameDetails {
     /// Time (in hours/10) you have logged in the game
     time: u32, // hours/10 allows for better precision, i'm only using one decimal place
