@@ -43,6 +43,7 @@ pub fn game_view_details_panel(app : &mut DemoEguiApp, ui: &mut Ui) {
     GameUIImagesWrapper::Available(images) => {
       Some(images) },
   };
+
   let game_details: Option<&GameDetails> = match &game.details {
     GameDetailsWrapper::Unloaded => {
       debug!("Loading details for {:?}", game.name);
@@ -133,14 +134,29 @@ pub fn game_view_details_panel(app : &mut DemoEguiApp, ui: &mut Ui) {
                       stats.horizontal(|stats| {
                         stats.style_mut().spacing.item_spacing.x = 4.0;
                         if let Some(details) = game_details {
-                          stats.label(RichText::new(&app.locale.localization.games_view.main.playtime).color(Color32::BLACK).strong());
-                          stats.label(RichText::new(format!(": {:?} hours",details.time as f32 / 10.0)).color(Color32::BLACK));
+                          stats.label(
+                            RichText::new(&app.locale.localization.games_view.main.playtime)
+                            .color(Color32::BLACK)
+                            .strong()
+                          );
+                          stats.label(
+                            RichText::new(format!(": {:?} hours", details.time as f32 / 10.0))
+                            .color(Color32::BLACK)
+                          );
                           stats.separator();
-                        stats.label(RichText::new(&app.locale.localization.games_view.main.achievements).color(Color32::BLACK).strong());
-                        stats.label(RichText::new(format!(": {:?} / {:?}",details.achievements_unlocked,details.achievements_total)).color(Color32::BLACK));
+                          stats.label(
+                            RichText::new(&app.locale.localization.games_view.main.achievements)
+                            .color(Color32::BLACK)
+                            .strong()
+                          );
+                          stats.label(
+                            RichText::new(format!(": {:?} / {:?}", details.achievements_unlocked, details.achievements_total))
+                            .color(Color32::BLACK)
+                          );
                         } else {
                           stats.label("game details not loaded");
                         }
+
                         stats.allocate_space(vec2(stats.available_width(),0.0));
                       });
                     });
@@ -263,8 +279,7 @@ pub fn game_view_details_panel(app : &mut DemoEguiApp, ui: &mut Ui) {
           }); // ScrollArea
           if let Some(images) = game_images {
             if let Some(logo) = &images.logo {
-              let logo_size_pre = 
-              if logo.size.x >= logo.size.y {
+              let logo_size_pre = if logo.size.x >= logo.size.y {
                 // wider than it is tall, scale based on X as max
                 let mult_frac = 320.0 / logo.size.x;
                 logo.size.y * mult_frac

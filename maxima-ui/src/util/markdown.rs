@@ -11,6 +11,7 @@ pub fn html_to_easymark(html: &str) -> String {
         .replace("&nbsp;", " ")
         .replace("\\", "");
     let mut idx: usize = 0;
+
     // link corrector
     while rtn.len() > idx
         && rtn[idx..].find("<a href=\"").is_some()
@@ -34,7 +35,9 @@ pub fn html_to_easymark(html: &str) -> String {
 
         idx += (beglink - 9) + (modlink.len());
     }
-    idx = 0; // image removal, easymark doesn't support them and EAD doesn't seem to display them
+    idx = 0;
+
+    // image removal, easymark doesn't support them and EAD doesn't seem to display them
     while rtn.len() > idx && rtn[idx..].find("<img").is_some() && rtn[idx..].find(">").is_some() {
         let segment = rtn[idx..].to_string();
 
@@ -46,7 +49,7 @@ pub fn html_to_easymark(html: &str) -> String {
         idx += begimg - 4;
     }
 
-    rtn.replace("/", "\\/") // links are caught in the crossfire of this, but clicking them still leads to where they shouold
+    rtn.replace("/", "\\/") // links are caught in the crossfire of this, but clicking them still leads to where they should
         .replace("<i>", "/")
         .replace("<\\/i>", "/")
 }

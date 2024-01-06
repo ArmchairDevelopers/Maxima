@@ -77,8 +77,8 @@ impl MaximaThread {
             //panic::set_hook(Box::new( |_| {}));
             let result = MaximaThread::run(rx1, tx1, &context).await;
             if result.is_err() {
-                let _ = die_fallback_transmittter
-                    .send(MaximaLibResponse::InteractionThreadDiedResponse);
+                die_fallback_transmittter
+                    .send(MaximaLibResponse::InteractionThreadDiedResponse).unwrap();
                 panic!("Interact thread failed! {}", result.err().unwrap());
             } else {
                 info!("Interact thread shut down")

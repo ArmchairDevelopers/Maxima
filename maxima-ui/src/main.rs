@@ -1,7 +1,6 @@
 #![feature(slice_pattern)]
 use clap::{arg, command, Parser};
 
-use log::debug;
 //lmao?
 //use winapi::um::winuser::{SetWindowLongA, GWL_STYLE, ShowWindow, SW_SHOW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, SetWindowTextA};
 use log::{error, info, warn};
@@ -38,15 +37,16 @@ use views::{
     undefinied_view::undefined_view,
 };
 
-mod fs;
-mod views;
-pub mod util;
 pub mod bridge;
+mod fs;
+pub mod util;
+mod views;
 
 mod game_info_image_handler;
 mod interact_thread;
 mod renderers;
 mod translation_manager;
+mod frontend_processor;
 
 use maxima::util::registry::check_registry_validity;
 
@@ -199,7 +199,7 @@ pub struct DemoEguiApp {
     game_view_bar: GameViewBar,       // stuff for the bar on the top of the Games view
     friends_view_bar: FriendsViewBar, // stuff for the bar on the top of the Friends view
     user_name: String,                // Logged in user's display name
-    _user_pfp: Rc<RetainedImage>,      // temp icon for the user's profile picture
+    _user_pfp: Rc<RetainedImage>,     // temp icon for the user's profile picture
     user_pfp_renderable: TextureId,   // actual renderable for the user's profile picture //TODO
     games: Vec<GameInfo>,             // games
     game_sel: usize,                  // selected game
@@ -209,10 +209,10 @@ pub struct DemoEguiApp {
     game_view_frac: f32, // Multi-purpose fraction, how far along the bottom edge of the initial bottom edge of the hero image has scrolled up
     app_bg_renderer: Option<AppBgRenderer>, // Renderer for the app's background
     locale: TranslationManager, // Translations
-    critical_bg_thread_crashed: bool,                   // If a core thread has crashed and made the UI unstable
-    backend: MaximaThread,                       // pepega
-    logged_in: bool,                             // temp book to track login status
-    in_progress_login: bool,                     // if the login flow is in progress
+    critical_bg_thread_crashed: bool, // If a core thread has crashed and made the UI unstable
+    backend: MaximaThread, // pepega
+    logged_in: bool,     // temp book to track login status
+    in_progress_login: bool, // if the login flow is in progress
     in_progress_login_type: InProgressLoginType, // what type of login we're using
     in_progress_username: String, // Username buffer for logging in with a username/password
     in_progress_password: String, // Password buffer for logging in with a username/password
@@ -548,63 +548,8 @@ fn tab_button(ui: &mut Ui, edit_var: &mut PageType, page: PageType, label: Strin
 
 impl eframe::App for DemoEguiApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if let Ok(rcv) = self.backend.rx.try_recv() {
-            match rcv {
-                interact_thread::MaximaLibResponse::LoginResponse(res) => {
-                    info!("Got something");
-                    if res.success {
-                        self.logged_in = true;
-                        info!("Logged in as {}!", &res.description);
-                        self.user_name = res.description.clone();
-                        self.backend
-                            .tx
-                            .send(interact_thread::MaximaLibRequest::GetGamesRequest)
-                            .unwrap();
-                    } else {
-                        warn!("Login failed.");
-                        self.in_progress_credential_status = res.description
-                    }
-                }
-                interact_thread::MaximaLibResponse::GameInfoResponse(res) => {
-                    self.games.push(res.game);
-                    ctx.request_repaint(); // Run this loop once more, just to see if any games got lost
-                }
-                interact_thread::MaximaLibResponse::GameDetailsResponse(res) => {
-                    for game in &mut self.games {
-                        if let Ok(resp) = &res.response {
-                            if game.slug == res.slug {
-                                game.details = GameDetailsWrapper::Available(GameDetails {
-                                    time: resp.time,
-                                    achievements_unlocked: resp.achievements_unlocked,
-                                    achievements_total: resp.achievements_total,
-                                    path: resp.path.clone(),
-                                    system_requirements_min: resp.system_requirements_min.clone(),
-                                    system_requirements_rec: resp.system_requirements_rec.clone(),
-                                });
-                            }
-                        }
-                    }
-                    ctx.request_repaint();
-                },
-                interact_thread::MaximaLibResponse::GameUIImagesResponse(res) => {
-                    debug!("Got UIImages back from the interact thread");
-                    // TODO: fix this
-                    for game in &mut self.games {
-                        if let Ok(resp) = &res.response {
-                            if game.slug == res.slug {
-                                info!("setting images for {:?}", game.slug);
-                                game.images = GameUIImagesWrapper::Available(GameUIImages { hero: resp.hero.to_owned(), logo: resp.logo.to_owned() });
-                            }
-                        }
-                    }
-                    ctx.request_repaint(); // Run this loop once more, just to see if any games got lost
-                },
-                interact_thread::MaximaLibResponse::InteractionThreadDiedResponse => {
-                    error!("interact thread died");
-                    self.critical_bg_thread_crashed = true;
-                }
-            }
-        }
+        frontend_processor::frontend_processor(self, ctx);
+
         custom_window_frame(ctx, frame, "Maxima", |ui| {
             if let Some(render) = &self.app_bg_renderer {
                 let mut fullrect = ui.available_rect_before_wrap().clone();
@@ -615,13 +560,12 @@ impl eframe::App for DemoEguiApp {
                     && self.games.len() > self.game_sel
                 {
                     match &self.games[self.game_sel].images {
-                        GameUIImagesWrapper::Unloaded | 
-                        GameUIImagesWrapper::Loading => {
+                        GameUIImagesWrapper::Unloaded | GameUIImagesWrapper::Loading => {
                             render.draw(ui, fullrect, fullrect.size(), TextureId::Managed(1));
                         }
                         GameUIImagesWrapper::Available(images) => {
                             render.draw(ui, fullrect, images.hero.size, images.hero.renderable);
-                        },
+                        }
                     }
                 } else {
                     render.draw(ui, fullrect, fullrect.size(), TextureId::Managed(1));
@@ -745,13 +689,19 @@ impl eframe::App for DemoEguiApp {
                     let mut warning_margin = Margin::same(0.0 - APP_MARGIN.x);
                     warning_margin.bottom = APP_MARGIN.y;
                     egui::Frame::default()
-                    .fill(Color32::RED)
-                    .outer_margin(warning_margin)
-                    .show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.heading(egui::RichText::new(&self.locale.localization.errors.critical_thread_crashed).color(Color32::BLACK).size(16.0));
+                        .fill(Color32::RED)
+                        .outer_margin(warning_margin)
+                        .show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.heading(
+                                    egui::RichText::new(
+                                        &self.locale.localization.errors.critical_thread_crashed,
+                                    )
+                                    .color(Color32::BLACK)
+                                    .size(16.0),
+                                );
+                            });
                         });
-                    });
                 }
                 StripBuilder::new(ui)
                     .size(Size::exact(main_width))

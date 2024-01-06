@@ -5,7 +5,10 @@ use maxima::core::Maxima;
 use std::sync::{mpsc::Sender, Arc};
 use tokio::sync::Mutex;
 
-use crate::{interact_thread::{MaximaLibResponse, InteractThreadGameListResponse}, GameInfo, GameUIImagesWrapper, GameDetailsWrapper};
+use crate::{
+    interact_thread::{InteractThreadGameListResponse, MaximaLibResponse},
+    GameDetailsWrapper, GameInfo, GameUIImagesWrapper,
+};
 
 pub async fn get_games_request(
     maxima_arc: Arc<Mutex<Maxima>>,

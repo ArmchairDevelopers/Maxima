@@ -1,10 +1,16 @@
 use anyhow::{Ok, Result};
 use egui::Context;
-use maxima::{core::{Maxima, auth::{context::AuthContext, login, nucleus_connect_token}}, util::native::take_foreground_focus};
+use maxima::{
+    core::{
+        auth::{context::AuthContext, login, nucleus_connect_token},
+        Maxima,
+    },
+    util::native::take_foreground_focus,
+};
 use std::sync::{mpsc::Sender, Arc};
 use tokio::sync::Mutex;
 
-use crate::interact_thread::{MaximaLibResponse, InteractThreadLoginResponse};
+use crate::interact_thread::{InteractThreadLoginResponse, MaximaLibResponse};
 
 pub async fn login_oauth(
     maxima_arc: Arc<Mutex<Maxima>>,
