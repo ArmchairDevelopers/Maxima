@@ -36,5 +36,5 @@ message PresenceUpdateV1 {
 message HeartbeatV1 {}
 
 message SessionCleanupV1 {
-	string sessionKey = 1; 
+	string sessionKey = 1;
 }
