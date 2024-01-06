@@ -386,6 +386,10 @@ impl ZipFile {
             prev.data_offset = entry.local_header_offset - prev.compressed_size;
         }
 
+        if let Some(last_entry) = self.entries.last_mut() {
+            last_entry.data_offset = eocd.cd_offset - last_entry.compressed_size;
+        }
+
         Ok(())
     }
 }
