@@ -67,7 +67,7 @@ impl ZipDownloader {
         info!("Type: {:?}", entry.compression_type());
         info!("Compressed Size: {}", entry.compressed_size());
         info!("Offset: {}", offset);
-        let range = format!("bytes={}-{}", offset, offset + entry.compressed_size());
+        let range = format!("bytes={}-{}", offset, offset + entry.compressed_size() - 1);
         let data = self
             .client
             .get(&self.url)
