@@ -5,8 +5,9 @@ use inquire::Select;
 use lazy_static::lazy_static;
 use log::{error, info, warn};
 use regex::Regex;
+use tokio::{sync::Semaphore, task::JoinHandle};
 
-use std::vec::Vec;
+use std::{sync::Arc, time::Instant, vec::Vec};
 
 #[cfg(windows)]
 use is_elevated::is_elevated;
@@ -298,11 +299,28 @@ async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
     let manifest = ZipFile::fetch(&url.url()).await?;
 
     let downloader = ZipDownloader::new(&url.url()).await?;
-    info!("Entries: {}", downloader.manifest().entries().len());
+    let num_of_entries = downloader.manifest().entries().len();
+    info!("Entries: {}", num_of_entries);
 
-    for ele in downloader.manifest().entries() {
-        info!("File: {}", ele.name());
-        downloader.download_single_file(ele).await?;
+    let mut handles: Vec<JoinHandle<Result<()>>> =
+        Vec::with_capacity(downloader.manifest().entries().len());
+    let semaphore = Arc::new(Semaphore::new(16));
+    let downloader_arc = Arc::new(downloader);
+
+    let start_time = Instant::now();
+    for i in 0..num_of_entries {
+        let downloader = downloader_arc.clone();
+        let permit = semaphore.clone().acquire_owned().await?;
+
+        handles.push(tokio::spawn(async move {
+            let ele = &downloader.manifest().entries()[i];
+            info!("File: {}", ele.name());
+            downloader.download_single_file(ele).await?;
+
+            drop(permit);
+
+            Ok(())
+        }));
 
         // if ele.name() == "__Installer/installerdata.xml" {
         //     let data = downloader.download_single_file(ele).await?;
@@ -310,6 +328,20 @@ async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
         //     info!("installerdata.xml: {:?}", data);
         // }
     }
+
+    for handle in handles {
+        let _ = handle.await?;
+    }
+
+    let end_time = Instant::now();
+
+    let elapsed_time = end_time - start_time;
+
+    info!(
+        "Download took {}.{}",
+        elapsed_time.as_secs(),
+        elapsed_time.subsec_millis()
+    );
 
     Ok(())
 }
