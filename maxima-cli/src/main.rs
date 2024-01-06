@@ -23,11 +23,14 @@ use maxima::{
     core::{
         auth::{nucleus_connect_token, TokenResponse},
         clients::JUNO_PC_CLIENT_ID,
-        LockedMaxima, service_layer::{SERVICE_REQUEST_GETBASICPLAYER, ServiceGetBasicPlayerRequestBuilder, ServicePlayer},
+        service_layer::{
+            ServiceGetBasicPlayerRequestBuilder, ServicePlayer, SERVICE_REQUEST_GETBASICPLAYER,
+        },
+        LockedMaxima,
     },
 };
 use maxima::{
-    content::{zip::ZipFile, ContentService},
+    content::ContentService,
     core::{
         auth::{
             context::AuthContext,
@@ -67,7 +70,7 @@ enum Mode {
         #[arg(long)]
         user_id: String,
     },
-    TestRTMConnection
+    TestRTMConnection,
 }
 
 #[derive(Parser, Debug)]
@@ -320,10 +323,11 @@ async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
             downloader.download_single_file(ele).await.unwrap();
         });
     }
-    
+
     let _results = futures::stream::iter(handles)
         .buffer_unordered(16)
-        .collect::<Vec<_>>().await;
+        .collect::<Vec<_>>()
+        .await;
 
     let end_time = Instant::now();
 
@@ -365,10 +369,15 @@ async fn create_auth_code(maxima_arc: LockedMaxima, client_id: &str) -> Result<(
 async fn get_user_by_id(maxima_arc: LockedMaxima, user_id: &str) -> Result<()> {
     let maxima = maxima_arc.lock().await;
 
-    let player: ServicePlayer = maxima.service_layer().request(SERVICE_REQUEST_GETBASICPLAYER, 
-        ServiceGetBasicPlayerRequestBuilder::default()
-            .pd(user_id.to_string())
-            .build()?).await?;
+    let player: ServicePlayer = maxima
+        .service_layer()
+        .request(
+            SERVICE_REQUEST_GETBASICPLAYER,
+            ServiceGetBasicPlayerRequestBuilder::default()
+                .pd(user_id.to_string())
+                .build()?,
+        )
+        .await?;
 
     info!("Name: {}", player.display_name());
     Ok(())
@@ -380,8 +389,7 @@ async fn test_rtm_connection(maxima_arc: LockedMaxima) -> Result<()> {
     maxima.rtm_client().login().await?;
     drop(maxima);
 
-    while true {}
-    Ok(())
+    loop {}
 }
 
 async fn list_games(maxima_arc: LockedMaxima) -> Result<()> {
