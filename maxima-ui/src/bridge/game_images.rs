@@ -15,9 +15,8 @@ use std::{
 use tokio::sync::Mutex;
 
 use crate::{
-    game_info_image_handler::{load_uiimage, GameImageType},
     interact_thread::{InteractThreadGameUIImagesResponse, MaximaLibResponse},
-    GameUIImages,
+    GameUIImages, ui_image::{UIImage, GameImageType},
 };
 
 pub async fn game_images_request(
@@ -91,13 +90,13 @@ pub async fn game_images_request(
     let is_logo = logo_url.is_some() || has_logo;
     tokio::task::spawn(async move {
         // this looks weird but i was going to flip them anyway, heroes are always bigger, and putting the await inside of the optional logo makes sense
-        let hero = load_uiimage(
+        let hero = UIImage::load(
             slug.clone(),
             GameImageType::Hero,
             if has_hero { None } else { hero_url },
             ctx.clone(),
         );
-        let logo = load_uiimage(
+        let logo = UIImage::load(
             slug.clone(),
             GameImageType::Logo,
             if has_logo { None } else { logo_url },

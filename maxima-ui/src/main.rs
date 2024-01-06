@@ -4,6 +4,7 @@ use clap::{arg, command, Parser};
 //lmao?
 //use winapi::um::winuser::{SetWindowLongA, GWL_STYLE, ShowWindow, SW_SHOW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, SetWindowTextA};
 use log::{error, info, warn};
+use ui_image::UIImage;
 use std::{ops::RangeInclusive, rc::Rc, sync::Arc};
 
 use eframe::egui;
@@ -42,7 +43,7 @@ mod fs;
 pub mod util;
 mod views;
 
-mod game_info_image_handler;
+mod ui_image;
 mod interact_thread;
 mod renderers;
 mod translation_manager;
@@ -110,18 +111,6 @@ enum PageType {
 enum InProgressLoginType {
     Oauth,
     UsernamePass,
-}
-
-//haha,
-//fuck.
-#[derive(Clone)]
-pub struct UIImage {
-    /// Holds the actual texture data
-    _retained: Arc<RetainedImage>,
-    /// Pass to egui to render
-    renderable: TextureId,
-    /// width and height of the image, in pixels
-    size: Vec2,
 }
 
 /// Which tab is selected in the game list info panel
