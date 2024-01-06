@@ -86,7 +86,7 @@ pub fn run_wine_command<I: IntoIterator<Item = T>, T:AsRef<OsStr>>(
     arg: T,
     args: Option<I>
 ) -> Result<()> {
-    let path = maxima_dir()?.join(format!("wine/bin/{}", program));
+    let path = maxima_dir()?.join("wine/bin").join(program);
 
     // Create command with all necessary wine env variables
     let mut binding = Command::new(path);

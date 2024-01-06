@@ -6,6 +6,7 @@ use std::{
 use anyhow::{bail, Result};
 
 use base64::{engine::general_purpose, Engine};
+use log::debug;
 use openssl::symm::{decrypt, encrypt, Cipher};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,8 @@ pub async fn request_license(
     let cipher = Cipher::aes_128_cbc();
     let decrypted_data = decrypt(cipher, &OOA_CRYPTO_KEY, Some(&[0; 16]), body.as_slice())?;
     let data = String::from_utf8(decrypted_data)?;
+
+    debug!("OOA License Data: {}", data);
 
     let mut license: License = quick_xml::de::from_str(data.as_str())?;
     license.signature = signature.to_str()?.to_owned();
