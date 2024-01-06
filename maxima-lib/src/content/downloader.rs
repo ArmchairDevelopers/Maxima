@@ -49,10 +49,17 @@ impl ZipDownloader {
             create_dir_all(&file_path.parent().unwrap()).await?;
         }
 
-        if *entry.uncompressed_size() == 0 {
+        if entry.name().ends_with("/") {
             // This is a folder, create the dir
             info!("{} is a directory", entry.name());
             create_dir(file_path).await?;
+            return Ok(());
+        }
+
+        let mut file = File::create(file_path).await?;
+
+        if *entry.uncompressed_size() == 0 {
+            info!("{} is empty", entry.name());
             return Ok(());
         }
 
@@ -85,7 +92,6 @@ impl ZipDownloader {
         //     decompressor.total_out()
         // );
 
-        let mut file = File::create(file_path).await?;
         let stream = data.bytes_stream();
         let stream = stream
             .map_err(|e| futures::io::Error::new(futures::io::ErrorKind::Other, e))
