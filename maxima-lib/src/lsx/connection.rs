@@ -1,6 +1,7 @@
 use std::{
     io::{ErrorKind, Read, Write},
     net::TcpStream,
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -11,11 +12,11 @@ use derive_getters::Getters;
 use lazy_static::lazy_static;
 use log::{debug, error, warn};
 use regex::Regex;
-use sysinfo::{PidExt, ProcessExt, System, SystemExt};
+use sysinfo::{Pid, PidExt, ProcessExt, System, SystemExt};
 use tokio::sync::{MutexGuard, RwLock};
 
 use crate::{
-    core::{LockedMaxima, Maxima, MaximaEvent},
+    core::{launch::ActiveGameContext, LockedMaxima, Maxima, MaximaEvent},
     lsx::types::LSXRequestType,
     util::simple_crypto::{simple_decrypt, simple_encrypt},
 };
@@ -106,11 +107,7 @@ impl ConnectionState {
     }
 
     pub async fn access_token(&mut self) -> Result<String> {
-        Ok(self
-            .maxima()
-            .await
-            .access_token()
-            .await?)
+        Ok(self.maxima().await.access_token().await?)
     }
 
     pub fn queue_message(&mut self, message: LSX) -> Result<()> {
@@ -127,6 +124,52 @@ impl ConnectionState {
     }
 }
 
+pub fn get_os_pid(context: &ActiveGameContext) -> Result<u32> {
+    let mut pid = None;
+
+    let sys = System::new_all();
+    for e in sys.processes() {
+        let (p_pid, process) = e;
+        if process.cmd().is_empty() {
+            continue;
+        }
+
+        let mut cmd = process.cmd()[0].to_owned();
+        if !cmd.starts_with("Z:") {
+            continue;
+        }
+
+        cmd = cmd.replace("Z:", "").replace('\\', "/");
+        if !cmd.starts_with(context.game_path()) {
+            continue;
+        }
+
+        for ele in process.environ() {
+            let (key, value) = ele.split_once('=').unwrap_or((ele, ""));
+            if key != "MXLaunchId" || value != context.launch_id() {
+                continue;
+            }
+
+            pid = Some(p_pid.as_u32());
+            break;
+        }
+    }
+
+    Ok(pid.unwrap_or(0))
+}
+
+#[cfg(target_os = "windows")]
+pub fn get_wine_pid(launch_id: &str, name: &str) -> Result<u32> {
+    Ok(0)
+}
+
+#[cfg(target_os = "linux")]
+pub fn get_wine_pid(launch_id: &str, name: &str) -> Result<u32> {
+    use crate::core::background_service::wine_get_pid;
+
+    wine_get_pid(launch_id, name)
+}
+
 pub struct Connection {
     maxima: LockedMaxima,
     stream: TcpStream,
@@ -134,59 +177,61 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(maxima: LockedMaxima, stream: TcpStream) -> Self {
+    pub async fn new(maxima_arc: LockedMaxima, stream: TcpStream) -> Result<Self> {
         stream.set_nodelay(true).unwrap();
         stream.set_nonblocking(true).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
 
-        let mut pid = None;
-
-        // First attempt to look up the PID through the TCP table
-        if !cfg!(unix) {
-            let mut i = 0;
-            while pid.is_none() && i < 10 {
-                let result = get_process_id(stream.peer_addr().unwrap().port());
-                if result.is_err() {
-                    pid = Some(0);
-                    warn!("PID fetch failed: {}", result.err().unwrap());
-                    break;
-                }
-
-                pid = result.unwrap();
-                std::thread::sleep(Duration::from_secs(1));
-                i += 1;
-            }
-        } else {
-            // Not really needed on linux, this is mainly for games with anti-cheat launchers and Kyber injection
-            pid = Some(0);
+        let maxima: MutexGuard<'_, Maxima> = maxima_arc.lock().await;
+        let playing = maxima.playing();
+        if playing.is_none() {
+            stream.shutdown(std::net::Shutdown::Both)?;
+            bail!("There is no active game context, LSX connection cannot be established");
         }
 
-        // If that didn't work, fall back to the exe name we know. We try the TCP table
-        // first to handle games with wrapping launchers, so if we need to do this for one
-        // of those games, we'll probably run into issues
-        if pid.is_none() {
-            warn!("Failed to find PID through TCP table, falling back to known executable name");
-            let sys = System::new_all();
-            for p in sys.processes_by_exact_name("starwarsbattlefrontii.exe") {
-                pid = Some(p.pid().as_u32());
+        let context = playing.as_ref().unwrap();
+
+        let mut pid = get_os_pid(context);
+        if cfg!(unix) {
+            if let Ok(os_pid) = pid {
+                let sys = System::new_all();
+                if let Some(process) = sys.process(Pid::from_u32(os_pid)) {
+                    let filename = PathBuf::from(
+                        process.cmd()[0]
+                            .to_owned()
+                            .replace("Z:", "")
+                            .replace('\\', "/"),
+                    )
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+    
+                    pid = get_wine_pid(&context.launch_id(), &filename);
+                }
             }
+        }
+
+        if pid.is_err() || pid.as_ref().unwrap() == &0 {
+            warn!("Failed to find PID through launch ID, things may not work!");
         }
 
         let state = Arc::new(RwLock::new(ConnectionState {
-            maxima: maxima.clone(),
+            maxima: maxima_arc.clone(),
             challenge: CHALLENGE_KEY.to_string(),
             encryption: EncryptionState::Disabled,
-            pid: pid.expect("Failed to get process ID"),
+            pid: pid.unwrap_or(0),
             queued_messages: Vec::new(),
         }));
 
-        Self {
-            maxima,
+        Ok(Self {
+            maxima: maxima_arc.clone(),
             stream,
             state,
-        }
+        })
     }
 
     // State

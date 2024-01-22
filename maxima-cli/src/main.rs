@@ -26,8 +26,10 @@ use maxima::{
         service_layer::{
             ServiceGetBasicPlayerRequestBuilder, ServicePlayer, SERVICE_REQUEST_GETBASICPLAYER,
         },
+        service_layer::{ServiceGetMyFriendsRequestBuilder, SERVICE_REQUEST_GETMYFRIENDS, ServiceFriends},
         LockedMaxima,
     },
+    ooa,
 };
 use maxima::{
     content::ContentService,
@@ -58,7 +60,7 @@ enum Mode {
         game_args: Vec<String>,
 
         #[arg(short, long)]
-        offer_id: Option<String>,
+        offer_id: String,
     },
     ListGames,
     AccountInfo,
@@ -66,11 +68,16 @@ enum Mode {
         #[arg(long)]
         client_id: String,
     },
+    ReadLicenseFile {
+        #[arg(long)]
+        content_id: String,
+    },
     GetUserById {
         #[arg(long)]
         user_id: String,
     },
     TestRTMConnection,
+    ListFriends,
 }
 
 #[derive(Parser, Debug)]
@@ -214,10 +221,18 @@ async fn startup() -> Result<()> {
 
     let mode = args.mode.unwrap();
     match mode {
-        Mode::Launch{game_path, game_args, offer_id} => start_game(&offer_id.as_ref().expect("Please pass an Origin Offer ID with `--offer-id`. You can obtain one through the `list-games` mode"), game_path, game_args, maxima_arc.clone()).await,
+        Mode::Launch {
+            game_path,
+            game_args,
+            offer_id,
+        } => start_game(&offer_id, game_path, game_args, maxima_arc.clone()).await,
         Mode::ListGames => list_games(maxima_arc.clone()).await,
         Mode::AccountInfo => print_account_info(maxima_arc.clone()).await,
-        Mode::CreateAuthCode{client_id} => create_auth_code(maxima_arc.clone(), &client_id).await,
+        Mode::CreateAuthCode { client_id } => {
+            create_auth_code(maxima_arc.clone(), &client_id).await
+        }
+        Mode::ReadLicenseFile { content_id } => read_license_file(&content_id).await,
+        Mode::ListFriends => list_friends(maxima_arc.clone()).await,
         Mode::GetUserById { user_id } => get_user_by_id(maxima_arc.clone(), &user_id).await,
         Mode::TestRTMConnection => test_rtm_connection(maxima_arc.clone()).await,
     }?;
@@ -324,6 +339,7 @@ async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
         });
     }
 
+
     let _results = futures::stream::iter(handles)
         .buffer_unordered(16)
         .collect::<Vec<_>>()
@@ -363,6 +379,36 @@ async fn create_auth_code(maxima_arc: LockedMaxima, client_id: &str) -> Result<(
 
     let auth_code = execute_auth_exchange(&context, client_id, "code").await?;
     info!("Auth Code for {}: {}", client_id, auth_code);
+    Ok(())
+}
+
+async fn read_license_file(content_id: &str) -> Result<()> {
+    let path = ooa::get_license_dir()?.join(format!("{}.dlf", content_id));
+    let mut data = tokio::fs::read(path).await?;
+    data.drain(0..65); // Signature
+
+    let license = ooa::decrypt_license(data.as_slice())?;
+    info!("License: {:?}", license);
+
+    Ok(())
+}
+
+async fn list_friends(maxima_arc: LockedMaxima) -> Result<()> {
+    let maxima = maxima_arc.lock().await;
+
+    let response: ServiceFriends = maxima.service_layer().request(
+        SERVICE_REQUEST_GETMYFRIENDS,
+        ServiceGetMyFriendsRequestBuilder::default()
+            .limit(100)
+            .offset(0)
+            .is_mutual_friends_enabled(false)
+            .build()?,
+    ).await?;
+
+    for ele in response.friends().items() {
+        info!("{}", ele.player().display_name());
+    }
+
     Ok(())
 }
 

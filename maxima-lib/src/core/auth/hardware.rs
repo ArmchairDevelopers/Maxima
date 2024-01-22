@@ -97,6 +97,8 @@ impl HardwareInfo {
     pub fn new() -> anyhow::Result<Self> {
         use std::{fs, path::Path, process::Command};
 
+        println!("Generating hardware info");
+
         let board_manufacturer = match fs::read_to_string("/sys/class/dmi/id/board_vendor") {
             Ok(vendor) => vendor.trim().to_owned(),
             Err(_) => String::from("Linux Foundation"),
@@ -116,25 +118,27 @@ impl HardwareInfo {
         };
 
         let mut gpu_pnp_id: Option<String> = None;
-        let output = Command::new("lspci").args(["-Dd", "*:*:0300"]).output()?;
-        if output.status.success() {
-            let output = String::from_utf8_lossy(&output.stdout);
-            let lines: Vec<&str> = output
-                .lines()
-                .take(1)
-                .map(|line| line.split_whitespace().next().unwrap_or_default())
-                .collect();
+        let output = Command::new("lspci").args(["-Dd", "*:*:0300"]).output();
+        if let Ok(output) = output {
+            if output.status.success() {
+                let output = String::from_utf8_lossy(&output.stdout);
+                let lines: Vec<&str> = output
+                    .lines()
+                    .take(1)
+                    .map(|line| line.split_whitespace().next().unwrap_or_default())
+                    .collect();
 
-            if let Some(address) = lines.first() {
-                let path = format!("/sys/bus/pci/devices/{}", address);
-                let path_str = path.as_str();
+                if let Some(address) = lines.first() {
+                    let path = format!("/sys/bus/pci/devices/{}", address);
+                    let path_str = path.as_str();
 
-                if Path::new(path_str).exists() {
-                    let vendor_id = read_file_hex_contents(format!("{}/{}", path, "vendor"));
-                    let device_id = read_file_hex_contents(format!("{}/{}", path, "device"));
-                    let rev_id = read_file_hex_contents(format!("{}/{}", path, "revision"));
+                    if Path::new(path_str).exists() {
+                        let vendor_id = read_file_hex_contents(format!("{}/{}", path, "vendor"));
+                        let device_id = read_file_hex_contents(format!("{}/{}", path, "device"));
+                        let rev_id = read_file_hex_contents(format!("{}/{}", path, "revision"));
 
-                    gpu_pnp_id = Some(generate_pci_pnp_id(vendor_id, device_id, rev_id));
+                        gpu_pnp_id = Some(generate_pci_pnp_id(vendor_id, device_id, rev_id));
+                    }
                 }
             }
         }
@@ -142,23 +146,25 @@ impl HardwareInfo {
         // TODO: Maybe, in the future, look for a good way to get the actual disk serial number
         // instead of using the partition UUID
         let mut disk_sn = String::from("None");
-        let fstab = fs::read_to_string("/etc/fstab")?;
-        for line in fstab.lines() {
-            // Skip comments and empty lines
-            if !line.starts_with('#') && !line.is_empty() {
-                // Split the line into fields
-                let fields: Vec<&str> = line.split_whitespace().collect();
-
-                // Check if the line corresponds to the root filesystem ("/")
-                if fields.len() >= 2 && fields[1] == "/" {
-                    // Extract the UUID
-                    if let Some(uuid_field) =
-                        fields.iter().find(|&&field| field.starts_with("UUID="))
-                    {
-                        disk_sn = uuid_field
-                            .trim_start_matches("UUID=")
-                            .trim_matches('"')
-                            .to_owned();
+        let fstab = fs::read_to_string("/etc/fstab");
+        if let Ok(fstab) = fstab {
+            for line in fstab.lines() {
+                // Skip comments and empty lines
+                if !line.starts_with('#') && !line.is_empty() {
+                    // Split the line into fields
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+    
+                    // Check if the line corresponds to the root filesystem ("/")
+                    if fields.len() >= 2 && fields[1] == "/" {
+                        // Extract the UUID
+                        if let Some(uuid_field) =
+                            fields.iter().find(|&&field| field.starts_with("UUID="))
+                        {
+                            disk_sn = uuid_field
+                                .trim_start_matches("UUID=")
+                                .trim_matches('"')
+                                .to_owned();
+                        }
                     }
                 }
             }
@@ -284,7 +290,7 @@ impl HardwareInfo {
         if let Some(mac) = get_ea_mac_address() {
             buffer += mac.as_str();
         }
-        
+
         Ok(hash_fnv1a(buffer.as_bytes()).to_string())
     }
 }

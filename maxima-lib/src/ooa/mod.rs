@@ -1,6 +1,7 @@
 use std::{
     fs::{create_dir_all, File},
     io::Write,
+    path::PathBuf,
 };
 
 use anyhow::{bail, Result};
@@ -35,6 +36,56 @@ pub struct License {
     pub start_time: String,
 }
 
+#[derive(PartialEq, Clone, Copy)]
+pub enum OOAState {
+    /// We don't need to request a license for this game
+    Disabled,
+    /// This game expects the license to have its signature base64 encoded
+    SignatureEncoded,
+    /// This game expects the license to have its signature decoded
+    SignatureDecoded,
+}
+
+pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
+    let core_dir = game_path.join("Core");
+    if !core_dir.exists() {
+        return OOAState::Disabled;
+    }
+
+    if core_dir.join("activation.exe").exists() {
+        return OOAState::SignatureEncoded;
+    }
+
+    OOAState::SignatureDecoded
+}
+
+pub async fn request_and_save_license(
+    access_token: &str,
+    content_id: &str,
+    mut game_path: PathBuf,
+) -> Result<()> {
+    if game_path.is_file() {
+        game_path = game_path.parent().unwrap().to_path_buf();
+    }
+
+    let state = detect_ooa_state(game_path);
+    if state == OOAState::Disabled {
+        return Ok(());
+    }
+
+    let license = request_license(
+        content_id,
+        "ca5f9ae34d7bcd895e037a17769de60338e6e84",
+        access_token,
+        None,
+        None,
+    )
+    .await?;
+    save_licenses(&license, state).unwrap();
+
+    Ok(())
+}
+
 pub async fn request_license(
     content_id: &str,
     machine_hash: &str,
@@ -66,18 +117,20 @@ pub async fn request_license(
     let signature = res.headers().get("x-signature").unwrap().to_owned();
     let body: Vec<u8> = res.bytes().await?.to_vec();
 
-    let cipher = Cipher::aes_128_cbc();
-    let decrypted_data = decrypt(cipher, &OOA_CRYPTO_KEY, Some(&[0; 16]), body.as_slice())?;
-    let data = String::from_utf8(decrypted_data)?;
-
-    debug!("OOA License Data: {}", data);
-
-    let mut license: License = quick_xml::de::from_str(data.as_str())?;
+    let mut license = decrypt_license(body.as_slice())?;
     license.signature = signature.to_str()?.to_owned();
+
     Ok(license)
 }
 
-pub fn save_license(license: &License, path: String) -> Result<()> {
+pub fn decrypt_license(data: &[u8]) -> Result<License> {
+    let cipher = Cipher::aes_128_cbc();
+    let decrypted_data = decrypt(cipher, &OOA_CRYPTO_KEY, Some(&[0; 16]), data)?;
+    let data = String::from_utf8(decrypted_data)?;
+    Ok(quick_xml::de::from_str(data.as_str())?)
+}
+
+pub fn save_license(license: &License, state: OOAState, path: PathBuf) -> Result<()> {
     let mut data = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>".to_string();
     data.push_str(quick_xml::se::to_string(license)?.as_str());
 
@@ -88,9 +141,13 @@ pub fn save_license(license: &License, path: String) -> Result<()> {
     let cipher = Cipher::aes_128_cbc();
     let encrypted_data = encrypt(cipher, &OOA_CRYPTO_KEY, Some(&[0; 16]), data.as_bytes())?;
 
-    let decoded = general_purpose::STANDARD.decode(&license.signature)?;
-    let len = decoded.len();
-    let license_blob: Vec<u8> = vec![decoded, vec![0; 65 - len], encrypted_data]
+    let mut signature = license.signature.as_bytes().to_vec();
+    if state == OOAState::SignatureDecoded {
+        signature = general_purpose::STANDARD.decode(&signature)?;
+    }
+
+    let signature_len = signature.len();
+    let license_blob: Vec<u8> = vec![signature, vec![0; 65 - signature_len], encrypted_data]
         .into_iter()
         .flatten()
         .collect();
@@ -102,27 +159,33 @@ pub fn save_license(license: &License, path: String) -> Result<()> {
     Ok(())
 }
 
-pub fn save_licenses(license: &License) -> Result<()> {
+pub fn save_licenses(license: &License, state: OOAState) -> Result<()> {
     let path = get_license_dir()?;
 
-    save_license(&license, format!("{}/{}.dlf", path, license.content_id))?;
     save_license(
         &license,
-        format!("{}/{}_cached.dlf", path, license.content_id),
+        state,
+        path.join(format!("{}.dlf", license.content_id)),
+    )?;
+
+    save_license(
+        &license,
+        state,
+        path.join(format!("{}_cached.dlf", license.content_id)),
     )?;
 
     Ok(())
 }
 
 #[cfg(windows)]
-fn get_license_dir() -> Result<String> {
+pub fn get_license_dir() -> Result<PathBuf> {
     let path = format!("C:/{}", LICENSE_PATH.to_string());
     create_dir_all(&path)?;
-    Ok(path)
+    Ok(PathBuf::from(path))
 }
 
 #[cfg(unix)]
-fn get_license_dir() -> Result<String> {
+pub fn get_license_dir() -> Result<PathBuf> {
     use crate::unix::wine::wine_prefix_dir;
 
     let path = format!(
@@ -132,5 +195,5 @@ fn get_license_dir() -> Result<String> {
     );
     create_dir_all(&path)?;
 
-    Ok(path)
+    Ok(PathBuf::from(path))
 }

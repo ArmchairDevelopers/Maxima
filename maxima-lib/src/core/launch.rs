@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose, Engine};
 use derive_getters::Getters;
 use log::info;
+use uuid::Uuid;
 use std::{env, path::PathBuf, sync::Arc, vec::Vec};
 use tokio::{
     process::{Child, Command},
@@ -11,7 +12,7 @@ use anyhow::Result;
 
 use crate::{
     core::ecommerce::request_offer_data,
-    ooa::{request_license, save_licenses},
+    ooa::request_and_save_license,
     util::{
         registry::{bootstrap_path, read_game_path},
         simple_crypto,
@@ -34,6 +35,8 @@ pub struct LibraryInjection {
 
 #[derive(Getters)]
 pub struct ActiveGameContext {
+    launch_id: String,
+    game_path: String,
     offer: CommerceOffer,
     injections: Vec<LibraryInjection>,
     process: Child,
@@ -41,8 +44,10 @@ pub struct ActiveGameContext {
 }
 
 impl ActiveGameContext {
-    pub fn new(offer: CommerceOffer, process: Child) -> Self {
+    pub fn new(launch_id: &str, game_path: &str, offer: CommerceOffer, process: Child) -> Self {
         Self {
+            launch_id: launch_id.to_owned(),
+            game_path: game_path.to_owned(),
             offer,
             injections: Vec::new(),
             process,
@@ -71,15 +76,10 @@ pub async fn start_game(
 
     let mut maxima = maxima_arc.lock().await;
     info!("Retrieving data about '{}'...", offer_id);
-    
+
     let access_token = &maxima.access_token().await?;
 
-    let offer = request_offer_data(
-        access_token,
-        offer_id,
-        maxima.locale.full_str(),
-    )
-    .await?;
+    let offer = request_offer_data(access_token, offer_id, maxima.locale.full_str()).await?;
 
     let content_id = offer
         .publishing
@@ -93,17 +93,6 @@ pub async fn start_game(
         "Requesting pre-game license for {}...",
         offer.localizable_attributes.display_name
     );
-
-    let license = request_license(
-        content_id.as_str(),
-        "ca5f9ae34d7bcd895e037a17769de60338e6e84", // Need to figure out how this is calculated
-        &maxima.access_token().await?,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    save_licenses(&license).unwrap();
 
     // Need to move this into Maxima and have a "current game" system
     let path = if game_path_override.is_some() {
@@ -121,8 +110,11 @@ pub async fn start_game(
             .join("starwarsbattlefrontii.exe")
     };
 
+    let dir = path.parent().unwrap().to_str().unwrap();
     let path = path.to_str().unwrap();
     info!("Game path: {}", path);
+
+    request_and_save_license(&maxima.access_token().await?, &content_id, path.into()).await?;
 
     // Append args from env
     if let Ok(args) = env::var("MAXIMA_LAUNCH_ARGS") {
@@ -147,8 +139,11 @@ pub async fn start_game(
     // EALaunchOOAUserPass
     // EAOnErrorExitRetCode
 
+    let launch_id = Uuid::new_v4().to_string();
+
     child
         .current_dir(PathBuf::from(path).parent().unwrap())
+        .env("MXLaunchId", launch_id.to_owned())
         .env("EAAuthCode", "unavailable")
         .env("EAConnectionId", offer_id.to_owned())
         .env("EAEgsProxyIpcPort", "0")
@@ -178,8 +173,7 @@ pub async fn start_game(
 
     let child = child.spawn().expect("Failed to start child");
 
-    maxima.playing = Some(ActiveGameContext::new(offer.clone(), child));
-    drop(maxima);
+    maxima.playing = Some(ActiveGameContext::new(&launch_id, dir, offer.clone(), child));
 
     Ok(())
 }
@@ -193,17 +187,19 @@ pub async fn linux_setup() -> Result<()> {
 
     info!("Verifying wine dependencies...");
 
-    if !check_wine_validity()? {
+    let skip = std::env::var("MAXIMA_DISABLE_WINE_VERIFICATION").is_ok();
+
+    if !skip && !check_wine_validity()? {
         install_wine().await?;
     }
 
     setup_wine_registry()?;
 
-    if !check_dxvk_validity()? {
+    if !skip && !check_dxvk_validity()? {
         wine_install_dxvk().await?;
     }
 
-    if !check_vkd3d_validity()? {
+    if !skip && !check_vkd3d_validity()? {
         wine_install_vkd3d().await?;
     }
 
