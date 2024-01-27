@@ -1,23 +1,32 @@
-use std::{sync::Arc, time::{Duration, UNIX_EPOCH, SystemTime}};
+use core::slice::SlicePattern;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
+use derive_getters::Getters;
 use futures::{stream::SplitSink, SinkExt, StreamExt};
-use log::{info, warn, debug};
+use log::{debug, info, warn};
 use prost::{
     bytes::{Buf, BufMut, Bytes, BytesMut},
     Message,
 };
 use reqwest::Url;
-use serde::{Serialize, Deserialize};
-use tokio::{net::TcpStream, sync::Mutex};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{tcp::OwnedWriteHalf, TcpStream},
+    sync::Mutex,
+};
 use tokio_tungstenite::{connect_async, tungstenite, MaybeTlsStream, WebSocketStream};
 
 use crate::core::auth::storage::LockedAuthStorage;
 
 use super::proto::{
     communication_v1::Body, BasicPresenceType, Communication, CommunicationV1, HeartbeatV1,
-    LoginRequestV3, PlatformV1, Player, PresenceSubscribeV1, PresenceUpdateV1, RichPresenceType,
-    RichPresenceV1, SessionCleanupV1, UserType,
+    LoginRequestV3, LoginV3Response, PlatformV1, Player, PresenceSubscribeV1, PresenceUpdateV1,
+    PresenceV1, RichPresenceType, RichPresenceV1, SessionCleanupV1, UserType,
 };
 
 macro_rules! make_rtm_body {
@@ -25,6 +34,9 @@ macro_rules! make_rtm_body {
         Body::$body_name($comm_name $comm_initializer)
     };
 }
+
+// For a websocket instead: wss://rtm.tnt-ea.com:8095/websocket
+pub const RTM_HOST: &str = "rtm.tnt-ea.com:9000";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,9 +46,27 @@ struct ClientVersion {
     integrations: String,
 }
 
+struct RtmRequest {
+    pub id: String,
+}
+
+#[derive(Getters)]
+struct RtmResponse<T> {
+    id: String,
+    response: T,
+}
+
+#[async_trait::async_trait]
+pub trait RtmEventHandler {
+    async fn handle_login_response(&mut self, response: RtmResponse<LoginV3Response>) {}
+    async fn handle_presence_update(&mut self, presence: PresenceV1) {}
+}
+
 pub struct RealTimeMessagingConnection {
     auth: LockedAuthStorage,
-    writer: SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, tungstenite::Message>,
+    //writer: SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, tungstenite::Message>,
+    stream: OwnedWriteHalf,
+    event_handlers: Vec<Box<dyn RtmEventHandler>>,
     request_index: u32,
 }
 
@@ -44,86 +74,94 @@ pub type LockedRealTimeMessagingConnection = Arc<Mutex<RealTimeMessagingConnecti
 
 impl RealTimeMessagingConnection {
     pub async fn new(auth: LockedAuthStorage) -> Result<LockedRealTimeMessagingConnection> {
-        let url = Url::parse("wss://rtm.tnt-ea.com:8095/websocket").unwrap();
-
-        let (ws_stream, _) = connect_async(url).await?;
-        let (writer, read) = ws_stream.split();
+        let stream = TcpStream::connect(RTM_HOST).await?;
+        let (read, write) = stream.into_split();
 
         let locked = Arc::new(Mutex::new(Self {
             auth,
-            writer,
+            stream: write,
+            event_handlers: Vec::new(),
             request_index: 0,
         }));
 
         let locked_copy = locked.clone();
         tokio::task::spawn(async move {
-            read.for_each(|rx| async {
-                let msg = rx.unwrap();
-                let data = msg.into_data();
+            loop {
+                // Wait for the socket to be readable
+                stream.readable().await?;
 
-                let mut bytes = Bytes::from(data);
-                let size = bytes.get_i32();
+                read.try_read(buf)
+                    .for_each(|rx| async {
+                        let msg = rx.unwrap();
+                        let data = msg.into_data();
 
-                let data_backup = bytes.clone();
+                        let mut bytes = Bytes::from(data);
+                        let size = bytes.get_i32();
 
-                debug!("Got RTM message {}/{}", bytes.len(), size);
-                let communication = Communication::decode(bytes).unwrap();
-                info!("Message: {:?}", communication);
+                        let data_backup = bytes.clone();
 
-                let body = communication.v1.unwrap().body;
-                if body.is_none() {
-                    std::fs::write("rtm_data", data_backup).unwrap();
-                    warn!("Null RTM response, write the data to rtm_data!");
-                    return;
-                }
+                        debug!("Got RTM message {}/{}", bytes.len(), size);
+                        let communication = Communication::decode(bytes).unwrap();
+                        info!("Message: {:?}", communication);
 
-                match body.unwrap() {
-                    Body::Success(success) => {
-                        if success.body.is_none() {
+                        let body = communication.v1.unwrap().body;
+                        if body.is_none() {
+                            std::fs::write("rtm_data", data_backup).unwrap();
+                            warn!("Null RTM response, write the data to rtm_data!");
                             return;
                         }
 
-                        match success.body.unwrap() {
-                            crate::rtm::proto::success_v1::Body::LoginV3Response(response) => {
-                                for ele in response.connected_sessions {
-                                    let platform = PlatformV1::try_from(ele.platform).unwrap();
-                                    if platform != PlatformV1::Pc {
-                                        continue;
-                                    }
-
-                                    locked_copy
-                                        .lock()
-                                        .await
-                                        .session_cleanup(&ele.session_key)
-                                        .await
-                                        .unwrap();
+                        match body.unwrap() {
+                            Body::Success(success) => {
+                                if success.body.is_none() {
+                                    return;
                                 }
 
-                                locked_copy
-                                    .lock()
-                                    .await
-                                    .presence_subscribe(vec![Player {
-                                        player_id: "1011285312028".to_owned(),
-                                        product_id: "origin".to_owned(),
-                                    }])
-                                    .await
-                                    .unwrap();
-                                log::info!("Sent subscribe");
+                                match success.body.unwrap() {
+                                    crate::rtm::proto::success_v1::Body::LoginV3Response(
+                                        response,
+                                    ) => {
+                                        for ele in response.connected_sessions {
+                                            let platform =
+                                                PlatformV1::try_from(ele.platform).unwrap();
+                                            if platform != PlatformV1::Pc {
+                                                continue;
+                                            }
 
-                                locked_copy
-                                    .lock()
-                                    .await
-                                    .presence_update(include_str!("test.json"))
-                                    .await
-                                    .unwrap();
-                                log::info!("Sent update");
+                                            locked_copy
+                                                .lock()
+                                                .await
+                                                .session_cleanup(&ele.session_key)
+                                                .await
+                                                .unwrap();
+                                        }
+
+                                        locked_copy
+                                            .lock()
+                                            .await
+                                            .presence_subscribe(vec![Player {
+                                                player_id: "1011285312028".to_owned(),
+                                                product_id: "origin".to_owned(),
+                                            }])
+                                            .await
+                                            .unwrap();
+                                        log::info!("Sent subscribe");
+
+                                        locked_copy
+                                            .lock()
+                                            .await
+                                            .presence_update(include_str!("test.json"))
+                                            .await
+                                            .unwrap();
+                                        log::info!("Sent update");
+                                    }
+                                };
                             }
+                            _ => {}
                         };
-                    }
-                    _ => {}
-                };
-            })
-            .await;
+                    })
+                    .await;
+            }
         });
 
         let locked_copy2 = locked.clone();
@@ -143,7 +181,10 @@ impl RealTimeMessagingConnection {
 
         let communication = Communication {
             v1: Some(CommunicationV1 {
-                request_id: format!("c-{}-{}-{}", self.request_index, secs_since_epoch, secs_since_epoch),
+                request_id: format!(
+                    "c-{}-{}-{}",
+                    self.request_index, secs_since_epoch, secs_since_epoch
+                ),
                 body: Some(request),
             }),
         };
@@ -154,9 +195,7 @@ impl RealTimeMessagingConnection {
         buf.put_i32(communication.encoded_len() as i32);
 
         communication.encode(&mut buf).unwrap();
-        self.writer
-            .send(tungstenite::Message::Binary(buf.to_vec()))
-            .await?;
+        self.stream.write_all(&buf.as_slice()).await?;
 
         Ok(())
     }
@@ -172,7 +211,11 @@ impl RealTimeMessagingConnection {
             .unwrap()
             .to_owned();
 
-        let version = format!("{}-{}-mxa", env!("CARGO_CRATE_NAME"), env!("CARGO_PKG_VERSION"));
+        let version = format!(
+            "{}-{}-mxa",
+            env!("CARGO_CRATE_NAME"),
+            env!("CARGO_PKG_VERSION")
+        );
         info!("Connecting to RTM with version {}", version);
 
         let client_version = ClientVersion {
@@ -193,7 +236,8 @@ impl RealTimeMessagingConnection {
             session_key: None,
             //force_disconnect_session_key: Some("origin:1011285312028:1350763344".to_owned()),
             force_disconnect_session_key: None,
-        })).await
+        }))
+        .await
     }
 
     pub async fn presence_update(&mut self, status: &str) -> Result<()> {
