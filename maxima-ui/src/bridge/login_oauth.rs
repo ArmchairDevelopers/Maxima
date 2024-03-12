@@ -2,18 +2,17 @@ use anyhow::{Ok, Result};
 use egui::Context;
 use maxima::{
     core::{
-        auth::{context::AuthContext, login, nucleus_connect_token},
-        Maxima,
+        auth::{context::AuthContext, login, nucleus_token_exchange},
+        LockedMaxima,
     },
     util::native::take_foreground_focus,
 };
-use std::sync::{mpsc::Sender, Arc};
-use tokio::sync::Mutex;
+use std::sync::mpsc::Sender;
 
 use crate::interact_thread::{InteractThreadLoginResponse, MaximaLibResponse};
 
 pub async fn login_oauth(
-    maxima_arc: Arc<Mutex<Maxima>>,
+    maxima_arc: LockedMaxima,
     channel: Sender<MaximaLibResponse>,
     ctx: &Context,
 ) -> Result<()> {
@@ -23,7 +22,7 @@ pub async fn login_oauth(
         let mut auth_storage = maxima.auth_storage().lock().await;
         let mut context = AuthContext::new()?;
         login::begin_oauth_login_flow(&mut context).await?;
-        let token_res = nucleus_connect_token(&context).await?;
+        let token_res = nucleus_token_exchange(&context).await?;
         auth_storage.add_account(&token_res).await?;
     }
 
@@ -36,6 +35,6 @@ pub async fn login_oauth(
     channel.send(lmessage)?;
 
     take_foreground_focus().unwrap();
-    egui::Context::request_repaint(&ctx);
+    ctx.request_repaint();
     Ok(())
 }

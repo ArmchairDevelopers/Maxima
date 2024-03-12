@@ -69,6 +69,7 @@ define_graphql_request!(getPreloadedOwnedGames); // Input: ServiceGetPreloadedOw
 define_graphql_request!(GetUserPlayer); // Input: ServiceGetUserPlayerRequest, Output: ServiceUser
 define_graphql_request!(GameSystemRequirements); // Input: ServiceGameSystemRequirementsRequest, Output: ServiceGameSystemRequirements
 define_graphql_request!(GetMyFriends); // Input: ServiceGetMyFriendsRequest, Output: ServiceFriends
+define_graphql_request!(SearchPlayer); // Input: ServiceSearchPlayerRequest, Output: ServicePlayersPage
 
 #[derive(Clone)]
 pub struct ServiceLayerClient {
@@ -539,4 +540,15 @@ service_layer_type!(Friends, {
     id: String,
     pd: String,
     friends: ServiceFriendsOffsetPage,
+});
+
+service_layer_type!(SearchPlayerRequest, {
+    is_mutual_friends_enabled: bool,
+    page_number: u32,
+    page_size: u32,
+    search_text: String,
+});
+
+service_layer_type!(PlayersPage, {
+    items: Vec<ServicePlayer>,
 });
