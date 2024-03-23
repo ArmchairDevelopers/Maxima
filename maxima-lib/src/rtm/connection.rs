@@ -66,11 +66,74 @@ pub struct RealTimeMessagingConnection {
     auth: LockedAuthStorage,
     //writer: SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, tungstenite::Message>,
     stream: OwnedWriteHalf,
-    event_handlers: Vec<Box<dyn RtmEventHandler>>,
+    event_handlers: Vec<Box<dyn RtmEventHandler + Send>>,
     request_index: u32,
 }
 
 pub type LockedRealTimeMessagingConnection = Arc<Mutex<RealTimeMessagingConnection>>;
+
+fn process_msg(mut bytes: Bytes) {
+    let size = bytes.get_i32();
+
+    let data_backup = bytes.clone();
+
+    debug!("Got RTM message {}/{}", bytes.len(), size);
+    let communication = Communication::decode(bytes).unwrap();
+    info!("Message: {:?}", communication);
+
+    let body = communication.v1.unwrap().body;
+    if body.is_none() {
+        std::fs::write("rtm_data", data_backup).unwrap();
+        warn!("Null RTM response, wrote the data to rtm_data!");
+        return;
+    }
+
+    match body.unwrap() {
+        Body::Success(success) => {
+            if success.body.is_none() {
+                return;
+            }
+
+            match success.body.unwrap() {
+                crate::rtm::proto::success_v1::Body::LoginV3Response(response) => {
+                    for ele in response.connected_sessions {
+                        let platform = PlatformV1::try_from(ele.platform).unwrap();
+                        if platform != PlatformV1::Pc {
+                            continue;
+                        }
+
+                        locked_copy
+                            .lock()
+                            .await
+                            .session_cleanup(&ele.session_key)
+                            .await
+                            .unwrap();
+                    }
+
+                    locked_copy
+                        .lock()
+                        .await
+                        .presence_subscribe(vec![Player {
+                            player_id: "1011285312028".to_owned(),
+                            product_id: "origin".to_owned(),
+                        }])
+                        .await
+                        .unwrap();
+                    log::info!("Sent subscribe");
+
+                    locked_copy
+                        .lock()
+                        .await
+                        .presence_update(include_str!("test.json"))
+                        .await
+                        .unwrap();
+                    log::info!("Sent update");
+                }
+            };
+        }
+        _ => {}
+    };
+}
 
 impl RealTimeMessagingConnection {
     pub async fn new(auth: LockedAuthStorage) -> Result<LockedRealTimeMessagingConnection> {
@@ -87,80 +150,20 @@ impl RealTimeMessagingConnection {
         let locked_copy = locked.clone();
         tokio::task::spawn(async move {
             loop {
-                // Wait for the socket to be readable
-                stream.readable().await?;
+                let mut buf = [0; 4096];
 
-                read.try_read(buf)
-                    .for_each(|rx| async {
-                        let msg = rx.unwrap();
-                        let data = msg.into_data();
-
-                        let mut bytes = Bytes::from(data);
-                        let size = bytes.get_i32();
-
-                        let data_backup = bytes.clone();
-
-                        debug!("Got RTM message {}/{}", bytes.len(), size);
-                        let communication = Communication::decode(bytes).unwrap();
-                        info!("Message: {:?}", communication);
-
-                        let body = communication.v1.unwrap().body;
-                        if body.is_none() {
-                            std::fs::write("rtm_data", data_backup).unwrap();
-                            warn!("Null RTM response, write the data to rtm_data!");
-                            return;
-                        }
-
-                        match body.unwrap() {
-                            Body::Success(success) => {
-                                if success.body.is_none() {
-                                    return;
-                                }
-
-                                match success.body.unwrap() {
-                                    crate::rtm::proto::success_v1::Body::LoginV3Response(
-                                        response,
-                                    ) => {
-                                        for ele in response.connected_sessions {
-                                            let platform =
-                                                PlatformV1::try_from(ele.platform).unwrap();
-                                            if platform != PlatformV1::Pc {
-                                                continue;
-                                            }
-
-                                            locked_copy
-                                                .lock()
-                                                .await
-                                                .session_cleanup(&ele.session_key)
-                                                .await
-                                                .unwrap();
-                                        }
-
-                                        locked_copy
-                                            .lock()
-                                            .await
-                                            .presence_subscribe(vec![Player {
-                                                player_id: "1011285312028".to_owned(),
-                                                product_id: "origin".to_owned(),
-                                            }])
-                                            .await
-                                            .unwrap();
-                                        log::info!("Sent subscribe");
-
-                                        locked_copy
-                                            .lock()
-                                            .await
-                                            .presence_update(include_str!("test.json"))
-                                            .await
-                                            .unwrap();
-                                        log::info!("Sent update");
-                                    }
-                                };
-                            }
-                            _ => {}
-                        };
-                    })
-                    .await;
+                match stream.try_read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        println!("read {} bytes", n);
+                    }
+                    Err(ref e) if e.kind() == tokio::io::ErrorKind::WouldBlock => {
+                        continue;
+                    }
+                    Err(e) => {
+                        return;
+                    }
+                };
             }
         });
 
@@ -168,7 +171,6 @@ impl RealTimeMessagingConnection {
         tokio::task::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;
-
                 locked_copy2.lock().await.heartbeat().await.unwrap();
             }
         });
