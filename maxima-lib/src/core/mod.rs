@@ -44,7 +44,8 @@ use tokio::sync::Mutex;
 
 use crate::{
     lsx::{self, types::LSXRequestType},
-    util::native::maxima_dir, rtm::RealTimeMessagingClient,
+    rtm::client::RtmClient,
+    util::native::maxima_dir,
 };
 
 use self::{
@@ -52,6 +53,7 @@ use self::{
     cache::DynamicCache,
     ecommerce::CommerceOffer,
     launch::ActiveGameContext,
+    library::GameLibrary,
     locale::Locale,
     service_layer::{
         ServiceGameProductType, ServiceGetBasicPlayerRequestBuilder,
@@ -59,7 +61,7 @@ use self::{
         ServiceLayerClient, ServicePlatform, ServicePlayer, ServiceStorefront, ServiceUser,
         SERVICE_REQUEST_GETBASICPLAYER, SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
         SERVICE_REQUEST_GETUSERPLAYER,
-    }, library::GameLibrary,
+    },
 };
 
 #[derive(Clone, IntoStaticStr)]
@@ -78,7 +80,7 @@ pub struct Maxima {
 
     auth_storage: LockedAuthStorage,
     service_layer: ServiceLayerClient,
-    
+
     library: GameLibrary,
 
     playing: Option<ActiveGameContext>,
@@ -88,7 +90,7 @@ pub struct Maxima {
     lsx_connections: u16,
 
     #[getter(skip)]
-    rtm_client: RealTimeMessagingClient,
+    rtm: RtmClient,
 
     #[getter(skip)]
     request_cache: DynamicCache<String>,
@@ -124,7 +126,7 @@ impl Maxima {
             lsx_port,
             lsx_event_callback: None,
             lsx_connections: 0,
-            rtm_client: RealTimeMessagingClient::new(auth_storage),
+            rtm: RtmClient::new(auth_storage),
             request_cache,
             pending_events: Vec::new(),
         })))
@@ -284,8 +286,8 @@ impl Maxima {
         Ok(dir.join(format!("{}_{}x{}.jpg", id, width, height)))
     }
 
-    pub fn rtm_client(&mut self) -> &mut RealTimeMessagingClient {
-        &mut self.rtm_client
+    pub fn rtm(&mut self) -> &mut RtmClient {
+        &mut self.rtm
     }
 
     pub fn set_lsx_port(&mut self, port: u16) {

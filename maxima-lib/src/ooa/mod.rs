@@ -7,7 +7,6 @@ use std::{
 use anyhow::{bail, Result};
 
 use base64::{engine::general_purpose, Engine};
-use log::debug;
 use openssl::symm::{decrypt, encrypt, Cipher};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
