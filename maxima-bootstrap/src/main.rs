@@ -100,8 +100,15 @@ fn platform_launch(args: BootstrapLaunchArgs) -> Result<()> {
 #[cfg(unix)]
 fn platform_launch(args: BootstrapLaunchArgs) -> Result<()> {
     use maxima::unix::wine::run_wine_command;
+    use maxima::unix::wine::CommandType;
 
-    run_wine_command("wine", args.path, Some(args.args), None, false)?;
+    run_wine_command(
+        args.path,
+        Some(args.args),
+        None,
+        false,
+        CommandType::WaitForExitAndRun,
+    )?;
 
     Ok(())
 }
