@@ -162,7 +162,7 @@ impl DiPManifest {
         let install_path = PathBuf::from(remove_trailing_slash(install_path.to_str().unwrap()));
         let args = self.collect_touchup_args(&install_path);
         let path = install_path.join(&self.touchup.path());
-        run_wine_command(path, Some(args), None, true, CommandType::Run)?;
+        run_wine_command(path, Some(args), None, true, CommandType::Run).await?;
 
         invalidate_mx_wine_registry().await;
         Ok(())

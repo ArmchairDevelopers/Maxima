@@ -1,10 +1,10 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    fs::{self, create_dir_all, remove_dir_all, remove_file, File},
+    fs::{create_dir_all, remove_dir_all, remove_file, File},
     io::Read,
     path::PathBuf,
-    process::{Command, ExitStatus, Stdio},
+    process::{ExitStatus, Stdio},
 };
 
 use anyhow::{bail, Context, Result};
@@ -19,6 +19,7 @@ use tar::Archive;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::Mutex,
+    process::Command
 };
 
 use crate::util::{
@@ -67,9 +68,19 @@ struct Versions {
     eac_runtime: String,
 }
 
+/// Returns internal prtoton pfx path
 pub fn wine_prefix_dir() -> Result<PathBuf> {
-    Ok(maxima_dir()?.join("prefix/pfx"))
+    Ok(maxima_dir()?.join("wine/prefix/pfx"))
 }
+
+pub fn proton_dir() -> Result<PathBuf> {
+    Ok(maxima_dir()?.join("wine/proton"))
+}
+
+pub fn eac_dir() -> Result<PathBuf> {
+    Ok(maxima_dir()?.join("wine/eac_runtime"))
+}
+
 
 fn versions() -> Result<Versions> {
     let file = maxima_dir()?.join(VERSION_FILE);
@@ -77,19 +88,18 @@ fn versions() -> Result<Versions> {
         return Ok(Versions::default());
     }
 
-    let data = fs::read_to_string(file)?;
+    let data = std::fs::read_to_string(file)?;
     Ok(toml::from_str(&data).unwrap_or_default())
 }
 
 fn set_versions(versions: Versions) -> Result<()> {
     let file = maxima_dir()?.join(VERSION_FILE);
-    fs::write(file, toml::to_string(&versions)?)?;
+    std::fs::write(file, toml::to_string(&versions)?)?;
     Ok(())
 }
 
-pub(crate) fn check_wine_validity() -> Result<bool> {
-    let proton_path = maxima_dir()?.join("proton");
-    if !proton_path.exists() {
+pub(crate) async fn check_wine_validity() -> Result<bool> {
+    if !proton_dir()?.exists() {
         return Ok(false);
     }
 
@@ -108,37 +118,31 @@ pub(crate) fn check_wine_validity() -> Result<bool> {
     Ok(version == release.unwrap().tag_name)
 }
 
-fn get_lutris_runtimes() -> Result<Vec<LutrisRuntime>> {
-    let res = ureq::get("https://lutris.net/api/runtimes")
-        .set("User-Agent", "ArmchairDevelopers/Maxima")
-        .call()?;
-    
-    if res.status() != StatusCode::OK {
-        bail!("Failed to fetch eac runtime");
-    }
-
-    let data = res.into_string()?;
-    let data = serde_json::from_str(&data)?;
+async fn get_lutris_runtimes() -> Result<Vec<LutrisRuntime>> {
+    let client = reqwest::Client::builder().user_agent("ArmchairDevelopers/Maxima").build().unwrap();
+    let res = client.get("https://lutris.net/api/runtimes").send().await?;
+    let res = res.error_for_status()?; 
+    let data = res.json().await?;
     Ok(data)
 }
 
-pub(crate) fn check_eac_runtime_validity() -> Result<bool> {
-    let eac_path = maxima_dir()?.join("eac_runtime");
+pub(crate) async fn check_eac_runtime_validity() -> Result<bool> {
+    let eac_path = eac_dir()?;
     if !eac_path.exists() {
         return Ok(false);
     }
     let version = versions()?.eac_runtime;
-    let runtimes = get_lutris_runtimes()?;
+    let runtimes = get_lutris_runtimes().await?;
     let eac_runtime = runtimes.iter().find(|r| r.name == "eac_runtime");
 
     Ok(eac_runtime.is_some_and(|r| r.created_at == version))
 }
 
-pub(crate) fn install_eac() -> Result<()> {
-    log::info!("Downloading EasyAntiCheat runtime");
-    let runtimes = get_lutris_runtimes()?;
+pub(crate) async fn install_eac() -> Result<()> {
+    info!("Downloading EasyAntiCheat runtime");
+    let runtimes = get_lutris_runtimes().await?;
     let eac_runtime = runtimes.iter().find(|r| r.name == "eac_runtime").unwrap();
-    let path = maxima_dir()?.join("eac_runtime");
+    let path = maxima_dir()?.join("wine/eac_runtime");
 
     let res = ureq::get(&eac_runtime.url)
         .set("User-Agent", "ArmchairDevelopers/Maxima")
@@ -187,17 +191,17 @@ fn get_wine_release() -> Result<GithubRelease> {
     Ok(release.unwrap())
 }
 
-pub fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
+pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     arg: T,
     args: Option<I>,
     cwd: Option<PathBuf>,
     want_output: bool,
     command_type: CommandType,
 ) -> Result<String> {
-    let maxima_dir = maxima_dir()?;
-    let proton_path = maxima_dir.join("proton");
-    let proton_prefix_path = maxima_dir.join("prefix");
-    let eac_path = maxima_dir.join("eac_runtime");
+    let wine_dir = maxima_dir()?.join("wine");
+    let proton_path = proton_dir()?;
+    let proton_prefix_path = wine_dir.join("prefix");
+    let eac_path = eac_dir()?;
 
     // Create command with all necessary wine env variables
     let mut binding = Command::new("umu-run");
@@ -228,14 +232,16 @@ pub fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
             .stdout(Stdio::piped())
             .spawn()
             .context("Failed to run wine command")?
-            .wait_with_output()?;
+            .wait_with_output()
+            .await?;
         output_str = String::from_utf8_lossy(&output.stdout).to_string();
         status = output.status;
     } else {
         status = child
             .spawn()
             .context("Failed to run wine command")?
-            .wait()?;
+            .wait()
+            .await?;
     };
 
     if !status.success() {
@@ -249,7 +255,7 @@ pub fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     Ok(output_str.to_string())
 }
 
-pub(crate) fn install_wine() -> Result<()> {
+pub(crate) async fn install_wine() -> Result<()> {
     let release = get_wine_release()?;
     let asset = release
         .assets
@@ -282,7 +288,7 @@ pub(crate) fn install_wine() -> Result<()> {
         None,
         false,
         CommandType::Run,
-    );
+    ).await;
 
     Ok(())
 }
@@ -290,7 +296,7 @@ pub(crate) fn install_wine() -> Result<()> {
 fn extract_wine(archive_path: &PathBuf) -> Result<()> {
     info!("Extracting proton...");
 
-    let dir = maxima_dir()?.join("proton");
+    let dir = proton_dir()?;
     if dir.exists() {
         remove_dir_all(&dir)?;
     }
@@ -311,7 +317,7 @@ fn extract_archive<R: Read + Sized>(dir: PathBuf, mut archive: Archive<R>) -> Re
         let destination_path =
             dir.join(entry_path.strip_prefix(entry_path.components().next().unwrap())?);
         if let Some(parent_dir) = destination_path.parent() {
-            std::fs::create_dir_all(parent_dir)?;
+            create_dir_all(parent_dir)?;
         }
 
         entry.unpack(destination_path)?;
@@ -320,7 +326,7 @@ fn extract_archive<R: Read + Sized>(dir: PathBuf, mut archive: Archive<R>) -> Re
     Ok(())
 }
 
-pub fn setup_wine_registry() -> Result<()> {
+pub async fn setup_wine_registry() -> Result<()> {
     run_wine_command(
         "reg",
         Some(vec![
@@ -336,7 +342,7 @@ pub fn setup_wine_registry() -> Result<()> {
         None,
         false,
         CommandType::Run,
-    )?;
+    ).await?;
     run_wine_command(
         "reg",
         Some(vec![
@@ -352,7 +358,7 @@ pub fn setup_wine_registry() -> Result<()> {
         None,
         false,
         CommandType::Run,
-    )?;
+    ).await?;
 
     Ok(())
 }

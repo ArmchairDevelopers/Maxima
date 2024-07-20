@@ -41,7 +41,6 @@ use derive_builder::Builder;
 use derive_getters::Getters;
 use log::{error, info, warn};
 use strum_macros::IntoStaticStr;
-use sysinfo::{Pid, PidExt, ProcessExt, ProcessStatus, System};
 
 use std::sync::Arc;
 use tokio::sync::Mutex;

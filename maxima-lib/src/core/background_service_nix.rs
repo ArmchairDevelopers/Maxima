@@ -24,7 +24,7 @@ pub struct WineInjectArgs {
     pub path: String,
 }
 
-pub fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32> {
+pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32> {
     debug!("Seaching for wine PID for {}", name);
 
     let launch_args = WineGetPidArgs {
@@ -44,7 +44,7 @@ pub fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32> {
         None,
         true,
         CommandType::RunInPrefix,
-    )?;
+    ).await?;
 
     if output.contains("Failed to find PID") {
         bail!("Failed to find PID");
@@ -79,7 +79,7 @@ pub async fn request_library_injection(pid: u32, path: &str) -> Result<()> {
         None,
         false,
         CommandType::RunInPrefix,
-    )?;
+    ).await?;
 
     Ok(())
 }

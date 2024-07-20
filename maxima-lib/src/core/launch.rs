@@ -300,15 +300,15 @@ pub async fn mx_linux_setup() -> Result<()> {
     info!("Verifying wine dependencies...");
 
     let skip = std::env::var("MAXIMA_DISABLE_WINE_VERIFICATION").is_ok();
-    if !skip && !check_wine_validity()? {
-        install_wine()?;
+    if !skip && !check_wine_validity().await? {
+        install_wine().await?;
     }
 
-    if !skip && !check_eac_runtime_validity()? {
-        install_eac()?;
+    if !skip && !check_eac_runtime_validity().await? {
+        install_eac().await?;
     }
 
-    setup_wine_registry()?;
+    setup_wine_registry().await?;
 
     Ok(())
 }
