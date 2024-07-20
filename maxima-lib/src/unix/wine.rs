@@ -70,7 +70,7 @@ struct Versions {
 
 /// Returns internal prtoton pfx path
 pub fn wine_prefix_dir() -> Result<PathBuf> {
-    Ok(maxima_dir()?.join("wine/prefix/pfx"))
+    Ok(maxima_dir()?.join("wine/prefix"))
 }
 
 pub fn proton_dir() -> Result<PathBuf> {
@@ -142,7 +142,7 @@ pub(crate) async fn install_eac() -> Result<()> {
     info!("Downloading EasyAntiCheat runtime");
     let runtimes = get_lutris_runtimes().await?;
     let eac_runtime = runtimes.iter().find(|r| r.name == "eac_runtime").unwrap();
-    let path = maxima_dir()?.join("wine/eac_runtime");
+    let path = eac_dir()?;
 
     let res = ureq::get(&eac_runtime.url)
         .set("User-Agent", "ArmchairDevelopers/Maxima")
@@ -198,9 +198,8 @@ pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     want_output: bool,
     command_type: CommandType,
 ) -> Result<String> {
-    let wine_dir = maxima_dir()?.join("wine");
     let proton_path = proton_dir()?;
-    let proton_prefix_path = wine_dir.join("prefix");
+    let proton_prefix_path = wine_prefix_dir()?;
     let eac_path = eac_dir()?;
 
     // Create command with all necessary wine env variables
