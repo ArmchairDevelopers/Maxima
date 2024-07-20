@@ -145,7 +145,7 @@ pub(crate) fn install_eac() -> Result<()> {
         .call()?;
 
     if res.status() != StatusCode::OK {
-        bail!("Failed to downlaod eac runtime");
+        bail!("Failed to download eac runtime");
     }
 
     let mut body: Vec<u8> = vec![];
@@ -198,10 +198,9 @@ pub fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     let proton_path = maxima_dir.join("proton");
     let proton_prefix_path = maxima_dir.join("prefix");
     let eac_path = maxima_dir.join("eac_runtime");
-    let path = PathBuf::from("umu-run");
 
     // Create command with all necessary wine env variables
-    let mut binding = Command::new(path);
+    let mut binding = Command::new("umu-run");
     let mut child = binding
         .env("WINEPREFIX", proton_prefix_path)
         .env("GAMEID", "umu-0")
@@ -209,7 +208,6 @@ pub fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
         .env("PROTONPATH", proton_path)
         .env("STORE", "ea")
         .env("PROTON_EAC_RUNTIME", eac_path)
-        // These should probably be settings for the user to enable/disable
         .env("WINEDEBUG", "fixme-all")
         .env("LD_PRELOAD", "") // Fixes some log errors for some games
         .arg(arg);
@@ -238,16 +236,6 @@ pub fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
             .spawn()
             .context("Failed to run wine command")?
             .wait()?;
-
-        // Start wineserver to wait for the process to exit
-        // Disabled because this is causing hangs
-
-        // let wine_server_path = maxima_dir()?.join("wine/bin/wineserver");
-        // let mut wine_server_binding = Command::new(wine_server_path);
-        // let wine_server = wine_server_binding
-        //     .env("WINEPREFIX", wine_prefix_dir()?)
-        //     .arg("--wait");
-        // wine_server.spawn()?.wait()?;
     };
 
     if !status.success() {
