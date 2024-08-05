@@ -112,7 +112,10 @@ impl HardwareInfo {
 
         let mut gpu_pnp_id: Option<String> = None;
         if let Some(gpu_info) = gpu_data.get(0) {
-            gpu_pnp_id = Some(gpu_info.pnp_device_id.clone());
+            let device_id = gpu_info.pnp_device_id
+                [..device_id.rfind('\\').unwrap_or(device_id.len())]
+                .to_string();
+            gpu_pnp_id = Some(device_id.replace("\\", "\\\\"));
         }
 
         let mac = get_ea_mac_address();
