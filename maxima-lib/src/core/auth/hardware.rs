@@ -112,7 +112,8 @@ impl HardwareInfo {
 
         let mut gpu_pnp_id: Option<String> = None;
         if let Some(gpu_info) = gpu_data.get(0) {
-            let device_id = gpu_info.pnp_device_id
+            let device_id = &gpu_info.pnp_device_id;
+            let device_id = device_id
                 [..device_id.rfind('\\').unwrap_or(device_id.len())]
                 .to_string();
             gpu_pnp_id = Some(device_id.replace("\\", "\\\\"));
