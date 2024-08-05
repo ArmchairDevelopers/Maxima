@@ -85,7 +85,7 @@ winapi = { version = "0.3.9", features = [
     "iphlpapi",
     "tcpmib",
     "winsvc",
-    "impl-default",
+    "impl-default"
 ] }
 winreg = "0.51.0"
 windows-service = "0.6.0"

@@ -123,7 +123,7 @@ pub async fn request_and_save_license(
     let hw_info = HardwareInfo::new()?;
     let license = request_license(
         content_id,
-        "8f87c1d4c0e11d65c5aaa623c662788416c582", // TODO generate proper MID. `hw_info.generate_mid()?` generates the wrong format, which OOA doesn't accept
+        &hw_info.generate_hardware_hash(),
         auth,
         None,
         None,
@@ -144,6 +144,7 @@ pub async fn request_license(
     let mut query = Vec::new();
     query.push(("contentId", content_id));
     query.push(("machineHash", machine_hash));
+    log::info!("Using hash {}", machine_hash);
 
     match auth {
         LicenseAuth::AccessToken(access_token) => {

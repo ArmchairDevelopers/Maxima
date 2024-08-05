@@ -1,6 +1,31 @@
+use hex::ToHex;
 use regex::Regex;
+use ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
+use std::arch::x86_64::CpuidResult;
 
 use crate::util::hash::hash_fnv1a;
+
+#[derive(Debug)]
+pub struct CpuDetails {
+    pub flags: CpuidResult,
+    pub manufacturer: String,
+    pub brand_name: String,
+}
+
+impl Default for CpuDetails {
+    fn default() -> Self {
+        let flags = CpuidResult {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        };
+        Self {
+            flags,
+            ..Default::default()
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct HardwareInfo {
@@ -11,8 +36,10 @@ pub struct HardwareInfo {
     pub os_install_date: String,
     pub os_sn: String,
     pub disk_sn: String,
+    pub volume_sn: String,
     pub gpu_pnp_id: Option<String>,
     pub mac: Option<String>,
+    pub cpu_details: CpuDetails,
 }
 
 impl HardwareInfo {
@@ -46,7 +73,10 @@ impl HardwareInfo {
 
         let wmi_data = wmi_thread.join();
         if wmi_data.is_err() {
-            warn!("WMI call failed, using dummy hardware info. Please report this! {:?}", wmi_data.err().unwrap());
+            warn!(
+                "WMI call failed, using dummy hardware info. Please report this! {:?}",
+                wmi_data.err().unwrap()
+            );
             return Ok(Self::default());
         }
 
@@ -78,12 +108,15 @@ impl HardwareInfo {
             disk_sn = disk_info.serial_number.as_str();
         }
 
+        let volume_sn = format!("{:08x}", get_c_drive_volume_serial());
+
         let mut gpu_pnp_id: Option<String> = None;
         if let Some(gpu_info) = gpu_data.get(0) {
             gpu_pnp_id = Some(gpu_info.pnp_device_id.clone());
         }
 
         let mac = get_ea_mac_address();
+        let cpu_details = Self::get_cpu_details();
 
         Ok(Self {
             bios_manufacturer: bios_manufacturer.to_owned(),
@@ -93,8 +126,10 @@ impl HardwareInfo {
             os_install_date: os_install_date.to_owned(),
             os_sn: os_sn.to_owned(),
             disk_sn: disk_sn.to_owned(),
+            volume_sn,
             gpu_pnp_id,
             mac,
+            cpu_details,
         })
     }
 
@@ -113,7 +148,7 @@ impl HardwareInfo {
             Err(_) => String::from("Linux Foundation"),
         };
 
-        let bios_sn = String::from("None");
+        let bios_sn = String::from("Serial number");
         let os_install_date = get_root_creation_str();
         let os_sn = match fs::read_to_string("/etc/machine-id") {
             Ok(machine_id) => machine_id.trim().to_owned(),
@@ -156,7 +191,7 @@ impl HardwareInfo {
                 if !line.starts_with('#') && !line.is_empty() {
                     // Split the line into fields
                     let fields: Vec<&str> = line.split_whitespace().collect();
-    
+
                     // Check if the line corresponds to the root filesystem ("/")
                     if fields.len() >= 2 && fields[1] == "/" {
                         // Extract the UUID
@@ -174,6 +209,7 @@ impl HardwareInfo {
         }
 
         let mac = get_ea_mac_address();
+        let cpu_details = Self::get_cpu_details();
 
         Ok(Self {
             bios_manufacturer,
@@ -183,8 +219,10 @@ impl HardwareInfo {
             os_install_date,
             os_sn,
             disk_sn,
+            volume_sn: String::from("43000000"),
             gpu_pnp_id,
             mac,
+            cpu_details,
         })
     }
 
@@ -253,6 +291,7 @@ impl HardwareInfo {
         }
 
         let mac = get_ea_mac_address();
+        let cpu_details = Self::get_cpu_details();
 
         Ok(Self {
             bios_manufacturer,
@@ -263,7 +302,9 @@ impl HardwareInfo {
             os_sn,
             gpu_pnp_id,
             disk_sn,
+            volume_sn: String::from("43000000"),
             mac,
+            cpu_details,
         })
     }
 
@@ -281,6 +322,44 @@ impl HardwareInfo {
         }
     }
 
+    pub fn get_cpu_details() -> CpuDetails {
+        use core::arch::x86_64::__cpuid;
+
+        let m = unsafe { __cpuid(0) };
+        let flags = unsafe { __cpuid(1) };
+
+        let mut man = Vec::new();
+        for val in [m.ebx, m.edx, m.ecx] {
+            for b in val.to_ne_bytes() {
+                man.push(b);
+            }
+        }
+
+        let mut brand_name = Vec::with_capacity(47);
+        'outer: for eax in [0x80000002, 0x80000003, 0x80000004] {
+            let part = unsafe { __cpuid(eax) };
+            for val in [part.eax, part.ebx, part.ecx, part.edx] {
+                for b in val.to_ne_bytes() {
+                    if b == 0 {
+                        break 'outer;
+                    }
+                    brand_name.push(b);
+                }
+            }
+        }
+        brand_name.resize(47, 0);
+        let brand_name = std::str::from_utf8(&brand_name)
+            .unwrap_or("Unknown")
+            .to_string();
+        let manufacturer = std::str::from_utf8(&man).unwrap_or("Unknown").to_string();
+
+        CpuDetails {
+            flags,
+            manufacturer,
+            brand_name,
+        }
+    }
+
     pub fn generate_mid(&self) -> anyhow::Result<String> {
         let mut buffer = String::new();
         buffer += &self.board_manufacturer;
@@ -295,6 +374,31 @@ impl HardwareInfo {
         }
 
         Ok(hash_fnv1a(buffer.as_bytes()).to_string())
+    }
+
+    pub fn generate_hardware_hash(&self) -> String {
+        let mut buffer: Vec<&str> = Vec::new();
+        let gpu = self.gpu_pnp_id.clone().unwrap_or("None".to_string());
+        let cpu_edx = format!("{:08x}", self.cpu_details.flags.edx);
+        let cpu_ecx = format!("{:08x}", self.cpu_details.flags.ecx);
+
+        buffer.push(&self.board_manufacturer);
+        buffer.push(&self.board_sn);
+        buffer.push(&self.bios_manufacturer);
+        buffer.push(&self.bios_sn);
+        buffer.push(&self.volume_sn);
+        buffer.push(&gpu);
+        buffer.push(&self.cpu_details.manufacturer);
+        buffer.push(&cpu_edx);
+        buffer.push(&cpu_ecx);
+
+        let mut final_data = buffer.join(";").to_string();
+        final_data.push(';');
+        final_data.push_str(&self.cpu_details.brand_name);
+        final_data.push(';');
+        log::debug!("Hardware hash string \"{}\"", final_data);
+        let digest = ring::digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, final_data.as_bytes());
+        digest.encode_hex()
     }
 }
 
@@ -327,17 +431,10 @@ fn get_root_creation_str() -> String {
 fn generate_pci_pnp_id(vendor: Option<u16>, device: Option<u16>, revision: Option<u16>) -> String {
     let mut sections = vec![];
 
-    if let Some(vendor) = vendor {
-        sections.push(format!("VEN_{:04X}", vendor));
-    }
-
-    if let Some(device) = device {
-        sections.push(format!("DEV_{:04X}", device));
-    }
-
-    if let Some(revision) = revision {
-        sections.push(format!("REV_{:02X}", revision));
-    }
+    sections.push(format!("VEN_{:04X}", vendor.unwrap_or(0)));
+    sections.push(format!("DEV_{:04X}", device.unwrap_or(0)));
+    sections.push(format!("SUBSYS_{:08X}", 0));
+    sections.push(format!("REV_{:02X}", revision.unwrap_or(0)));
 
     format!("PCI\\{}", sections.join("&"))
 }
@@ -364,6 +461,37 @@ fn extract_diskutil_volume_uuid(output: &str) -> Option<&str> {
         }
     }
     None
+}
+
+#[cfg(target_os = "windows")]
+fn get_c_drive_volume_serial() -> u32 {
+    use std::ptr;
+    use winapi::shared::minwindef::DWORD;
+    use winapi::um::fileapi::GetVolumeInformationW;
+
+    let mut serial: DWORD = 0;
+    let res = unsafe {
+        GetVolumeInformationW(
+            "C:\\"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect::<Vec<u16>>()
+                .as_ptr(),
+            ptr::null_mut(),
+            0,
+            &mut serial,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        )
+    };
+
+    if res == 0 {
+        return 0;
+    }
+
+    serial
 }
 
 fn get_ea_mac_address() -> Option<String> {
