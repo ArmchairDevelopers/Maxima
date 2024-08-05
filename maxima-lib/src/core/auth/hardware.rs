@@ -116,7 +116,7 @@ impl HardwareInfo {
             let device_id = device_id
                 [..device_id.rfind('\\').unwrap_or(device_id.len())]
                 .to_string();
-            gpu_pnp_id = Some(device_id.replace("\\", "\\\\"));
+            gpu_pnp_id = Some(device_id);
         }
 
         let mac = get_ea_mac_address();
