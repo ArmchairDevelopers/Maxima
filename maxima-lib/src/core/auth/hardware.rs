@@ -45,7 +45,7 @@ pub struct HardwareInfo {
 
 impl HardwareInfo {
     #[cfg(windows)]
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(version: u32) -> anyhow::Result<Self> {
         use std::collections::HashMap;
 
         use log::warn;
@@ -124,6 +124,7 @@ impl HardwareInfo {
         let cpu_details = Self::get_cpu_details();
 
         Ok(Self {
+            version,
             bios_manufacturer: bios_manufacturer.to_owned(),
             bios_sn: bios_sn.to_owned(),
             board_manufacturer: board_manufacturer.to_owned(),
