@@ -34,7 +34,8 @@ pub async fn handle_license_request(
         }
     };
 
-    let hw_info = HardwareInfo::new()?;
+    // TODO: how to get version
+    let hw_info = HardwareInfo::new(2)?;
     let license = request_license(
         &content_id,
         &hw_info.generate_hardware_hash(),

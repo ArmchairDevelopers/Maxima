@@ -61,6 +61,8 @@ pub enum OOAState {
     SignatureEncoded,
     /// This game expects the license to have its signature decoded
     SignatureDecoded,
+    // This game uses the old machine hash format
+    OldMachineHash,
 }
 
 pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
@@ -71,6 +73,10 @@ pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
 
     if core_dir.join("activation.exe").exists() {
         return OOAState::SignatureEncoded;
+    }
+
+    if core_dir.join("ActivationUI.exe").exists() {
+        return OOAState::OldMachineHash;
     }
 
     OOAState::SignatureDecoded
@@ -120,7 +126,7 @@ pub async fn request_and_save_license(
         return Ok(());
     }
 
-    let hw_info = HardwareInfo::new()?;
+    let hw_info = HardwareInfo::new(if state == OOAState::OldMachineHash { 1 } else { 2 })?;
     let license = request_license(
         content_id,
         &hw_info.generate_hardware_hash(),

@@ -29,6 +29,7 @@ impl Default for CpuDetails {
 
 #[derive(Debug, Default)]
 pub struct HardwareInfo {
+    pub version: u32,
     pub board_manufacturer: String,
     pub board_sn: String,
     pub bios_manufacturer: String,
@@ -138,7 +139,7 @@ impl HardwareInfo {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(version: u32) -> anyhow::Result<Self> {
         use std::{fs, path::Path, process::Command};
 
         let board_manufacturer = match fs::read_to_string("/sys/class/dmi/id/board_vendor") {
@@ -146,7 +147,8 @@ impl HardwareInfo {
             Err(_) => String::from("Linux Foundation"),
         };
 
-        let board_sn = String::from("None");
+        // TODO: get correct sn
+        let board_sn = String::from("E7D0DF732B0649E49E97A4D764308014");
         let bios_manufacturer = match fs::read_to_string("/sys/class/dmi/id/bios_vendor") {
             Ok(vendor) => vendor.trim().to_owned(),
             Err(_) => String::from("Linux Foundation"),
@@ -160,7 +162,7 @@ impl HardwareInfo {
         };
 
         let mut gpu_pnp_id: Option<String> = None;
-        let output = Command::new("lspci").args(["-Dd", "*:*:0300"]).output();
+        let output = Command::new("lspci").args(["-Dd", "::0300"]).output();
         if let Ok(output) = output {
             if output.status.success() {
                 let output = String::from_utf8_lossy(&output.stdout);
@@ -177,9 +179,9 @@ impl HardwareInfo {
                     if Path::new(path_str).exists() {
                         let vendor_id = read_file_hex_contents(format!("{}/{}", path, "vendor"));
                         let device_id = read_file_hex_contents(format!("{}/{}", path, "device"));
-                        let rev_id = read_file_hex_contents(format!("{}/{}", path, "revision"));
+                        let rev_id = Some(0u16);
 
-                        gpu_pnp_id = Some(generate_pci_pnp_id(vendor_id, device_id, rev_id));
+                        gpu_pnp_id = Some(generate_pci_pnp_id(version, vendor_id, device_id, rev_id));
                     }
                 }
             }
@@ -216,6 +218,7 @@ impl HardwareInfo {
         let cpu_details = Self::get_cpu_details();
 
         Ok(Self {
+            version,
             bios_manufacturer,
             bios_sn,
             board_manufacturer,
@@ -231,7 +234,7 @@ impl HardwareInfo {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(version: u32) -> anyhow::Result<Self> {
         use std::process::Command;
 
         use smbioslib::{
@@ -274,6 +277,7 @@ impl HardwareInfo {
 
             if let Some(gpu) = result.items.first() {
                 gpu_pnp_id = Some(generate_pci_pnp_id(
+                    version,
                     None,
                     Some(gpu.device_id),
                     Some(gpu.revision_id),
@@ -298,6 +302,7 @@ impl HardwareInfo {
         let cpu_details = Self::get_cpu_details();
 
         Ok(Self {
+            version,
             bios_manufacturer,
             bios_sn,
             board_manufacturer,
@@ -384,6 +389,7 @@ impl HardwareInfo {
         let mut buffer: Vec<&str> = Vec::new();
         let gpu = self.gpu_pnp_id.clone().unwrap_or("None".to_string());
         let cpu_edx = format!("{:08x}", self.cpu_details.flags.edx);
+        let cpu_edx_eax = format!("{:08X}{:08X}", self.cpu_details.flags.edx, self.cpu_details.flags.eax);
         let cpu_ecx = format!("{:08x}", self.cpu_details.flags.ecx);
 
         buffer.push(&self.board_manufacturer);
@@ -393,16 +399,31 @@ impl HardwareInfo {
         buffer.push(&self.volume_sn);
         buffer.push(&gpu);
         buffer.push(&self.cpu_details.manufacturer);
-        buffer.push(&cpu_edx);
-        buffer.push(&cpu_ecx);
+        if self.version == 1 {
+            buffer.push(&cpu_edx);
+            buffer.push(&cpu_ecx);
+        }
+        else {
+            buffer.push(&cpu_edx_eax);
+        }
 
         let mut final_data = buffer.join(";").to_string();
         final_data.push(';');
         final_data.push_str(&self.cpu_details.brand_name);
         final_data.push(';');
-        log::debug!("Hardware hash string \"{}\"", final_data);
+        log::info!("Hardware hash string \"{}\"", final_data);
         let digest = ring::digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, final_data.as_bytes());
-        digest.encode_hex()
+        if self.version == 1 {
+            // they fucked up the format and used :x instead of :02x
+            digest.as_ref()
+                .iter()
+                .map(|byte| format!("{:x}", byte))
+                .collect::<Vec<String>>()
+                .join("")
+        }
+        else {
+            digest.encode_hex()
+        }
     }
 }
 
@@ -432,13 +453,23 @@ fn get_root_creation_str() -> String {
 }
 
 #[cfg(unix)]
-fn generate_pci_pnp_id(vendor: Option<u16>, device: Option<u16>, revision: Option<u16>) -> String {
+fn generate_pci_pnp_id(version: u32, vendor: Option<u16>, device: Option<u16>, revision: Option<u16>) -> String {
     let mut sections = vec![];
 
     sections.push(format!("VEN_{:04X}", vendor.unwrap_or(0)));
     sections.push(format!("DEV_{:04X}", device.unwrap_or(0)));
     sections.push(format!("SUBSYS_{:08X}", 0));
-    sections.push(format!("REV_{:02X}", revision.unwrap_or(0)));
+    if version == 1{
+        sections.push(format!("REV_{:02X}", revision.unwrap_or(0)));
+    }
+    else {
+        // TODO: check how this looks on windows
+        sections.push(format!("REV_{:02X}\\0", revision.unwrap_or(0)));
+        sections.push(format!("{:08X}", 0xDEADBEEFu32));
+        sections.push(format!("{:X}", 0));
+        sections.push(format!("{:04X}", 0xDEAD));
+    }
+
 
     format!("PCI\\{}", sections.join("&"))
 }
