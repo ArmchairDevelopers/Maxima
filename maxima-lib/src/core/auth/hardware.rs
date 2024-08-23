@@ -2,7 +2,6 @@ use hex::ToHex;
 use regex::Regex;
 use ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
 use std::arch::x86_64::CpuidResult;
-
 use crate::util::hash::hash_fnv1a;
 
 #[derive(Debug)]
@@ -148,8 +147,10 @@ impl HardwareInfo {
             Err(_) => String::from("Linux Foundation"),
         };
 
-        // TODO: get correct sn
-        let board_sn = String::from("E7D0DF732B0649E49E97A4D764308014");
+        let board_sn = match fs::read_to_string("/var/lib/dbus/machine-id") {
+            Ok(machine_id) => machine_id.trim().to_ascii_uppercase().to_owned(),
+            Err(_) => String::from("None"),
+        };
         let bios_manufacturer = match fs::read_to_string("/sys/class/dmi/id/bios_vendor") {
             Ok(vendor) => vendor.trim().to_owned(),
             Err(_) => String::from("Linux Foundation"),
