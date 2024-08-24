@@ -1,8 +1,9 @@
+use crate::util::hash::hash_fnv1a;
+use gethostname::gethostname;
 use hex::ToHex;
 use regex::Regex;
 use ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
 use std::arch::x86_64::CpuidResult;
-use crate::util::hash::hash_fnv1a;
 
 #[derive(Debug)]
 pub struct CpuDetails {
@@ -40,6 +41,7 @@ pub struct HardwareInfo {
     pub gpu_pnp_id: Option<String>,
     pub mac: Option<String>,
     pub cpu_details: CpuDetails,
+    pub hostname: String,
 }
 
 impl HardwareInfo {
@@ -113,14 +115,14 @@ impl HardwareInfo {
         let mut gpu_pnp_id: Option<String> = None;
         if let Some(gpu_info) = gpu_data.get(0) {
             let device_id = &gpu_info.pnp_device_id;
-            let device_id = device_id
-                [..device_id.rfind('\\').unwrap_or(device_id.len())]
-                .to_string();
+            let device_id =
+                device_id[..device_id.rfind('\\').unwrap_or(device_id.len())].to_string();
             gpu_pnp_id = Some(device_id);
         }
 
         let mac = get_ea_mac_address();
         let cpu_details = Self::get_cpu_details();
+        let hostname = gethostname().to_string_lossy().to_string();
 
         Ok(Self {
             version,
@@ -135,6 +137,7 @@ impl HardwareInfo {
             gpu_pnp_id,
             mac,
             cpu_details,
+            hostname,
         })
     }
 
@@ -158,10 +161,7 @@ impl HardwareInfo {
 
         let bios_sn = String::from("Serial number");
         let os_install_date = get_root_creation_str();
-        let os_sn = match fs::read_to_string("/etc/machine-id") {
-            Ok(machine_id) => machine_id.trim().to_owned(),
-            Err(_) => String::from("None"),
-        };
+        let os_sn = String::from("00330-50000-00000-AAOEM");
 
         let mut gpu_pnp_id: Option<String> = None;
         let output = Command::new("lspci").args(["-Dd", "::0300"]).output();
@@ -183,7 +183,8 @@ impl HardwareInfo {
                         let device_id = read_file_hex_contents(format!("{}/{}", path, "device"));
                         let rev_id = Some(0u16);
 
-                        gpu_pnp_id = Some(generate_pci_pnp_id(version, vendor_id, device_id, rev_id));
+                        gpu_pnp_id =
+                            Some(generate_pci_pnp_id(version, vendor_id, device_id, rev_id));
                     }
                 }
             }
@@ -218,6 +219,7 @@ impl HardwareInfo {
 
         let mac = get_ea_mac_address();
         let cpu_details = Self::get_cpu_details();
+        let hostname = gethostname().to_string_lossy().to_string();
 
         Ok(Self {
             version,
@@ -232,6 +234,7 @@ impl HardwareInfo {
             gpu_pnp_id,
             mac,
             cpu_details,
+            hostname,
         })
     }
 
@@ -302,6 +305,7 @@ impl HardwareInfo {
 
         let mac = get_ea_mac_address();
         let cpu_details = Self::get_cpu_details();
+        let hostname = gethostname().to_string_lossy().to_string();
 
         Ok(Self {
             version,
@@ -391,39 +395,70 @@ impl HardwareInfo {
         let mut buffer: Vec<&str> = Vec::new();
         let gpu = self.gpu_pnp_id.clone().unwrap_or("None".to_string());
         let cpu_edx = format!("{:08x}", self.cpu_details.flags.edx);
-        let cpu_edx_eax = format!("{:08X}{:08X}", self.cpu_details.flags.edx, self.cpu_details.flags.eax);
+        let cpu_edx_eax = format!(
+            "{:08X}{:08X}",
+            self.cpu_details.flags.edx, self.cpu_details.flags.eax
+        );
         let cpu_ecx = format!("{:08x}", self.cpu_details.flags.ecx);
 
         buffer.push(&self.board_manufacturer);
         buffer.push(&self.board_sn);
-        buffer.push(&self.bios_manufacturer);
-        buffer.push(&self.bios_sn);
-        buffer.push(&self.volume_sn);
-        buffer.push(&gpu);
-        buffer.push(&self.cpu_details.manufacturer);
-        if self.version == 1 {
-            buffer.push(&cpu_edx);
-            buffer.push(&cpu_ecx);
-        }
-        else {
-            buffer.push(&cpu_edx_eax);
+        match self.version {
+            0 | 1 => {
+                buffer.push(&self.hostname);
+                buffer.push(&self.bios_manufacturer);
+                buffer.push(&self.bios_sn);
+                buffer.push(&self.os_install_date);
+                buffer.push(&self.os_sn)
+            }
+            2 => {
+                buffer.push(&self.bios_manufacturer);
+                buffer.push(&self.bios_sn);
+                buffer.push(&self.os_install_date);
+                buffer.push(&self.os_sn);
+                buffer.push(&self.volume_sn);
+                buffer.push(&gpu);
+                buffer.push(&self.cpu_details.manufacturer);
+                buffer.push(&cpu_edx);
+                buffer.push(&cpu_ecx);
+            }
+            3 => {
+                buffer.push(&self.bios_manufacturer);
+                buffer.push(&self.bios_sn);
+                buffer.push(&self.os_sn);
+                buffer.push(&self.volume_sn);
+                buffer.push(&gpu);
+                buffer.push(&self.cpu_details.manufacturer);
+                buffer.push(&cpu_edx);
+                buffer.push(&cpu_ecx);
+            }
+            4_u32..=u32::MAX => {
+                buffer.push(&self.bios_manufacturer);
+                buffer.push(&self.bios_sn);
+                buffer.push(&self.volume_sn);
+                buffer.push(&gpu); // THIS IS EXTENDED IN generate_pci_pnp_id
+                buffer.push(&self.cpu_details.manufacturer);
+                buffer.push(&cpu_edx_eax);
+            }
         }
 
         let mut final_data = buffer.join(";").to_string();
         final_data.push(';');
-        final_data.push_str(&self.cpu_details.brand_name);
-        final_data.push(';');
+        if self.version >= 2 {
+            final_data.push_str(&self.cpu_details.brand_name);
+            final_data.push(';');
+        }
         log::info!("Hardware hash string \"{}\"", final_data);
         let digest = ring::digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, final_data.as_bytes());
-        if self.version == 1 {
+        if self.version > 0 {
             // they fucked up the format and used :x instead of :02x
-            digest.as_ref()
+            digest
+                .as_ref()
                 .iter()
                 .map(|byte| format!("{:x}", byte))
                 .collect::<Vec<String>>()
                 .join("")
-        }
-        else {
+        } else {
             digest.encode_hex()
         }
     }
@@ -431,22 +466,23 @@ impl HardwareInfo {
 
 #[cfg(unix)]
 fn get_root_creation_str() -> String {
-    use std::fs;
-
+    use crate::unix::wine::wine_prefix_dir;
     use chrono::{TimeZone, Utc};
-    use filetime::FileTime;
+    use std::{fs, os::unix::fs::MetadataExt};
 
-    let date_str = String::from("1970-01-0100:00:00.000000000+0000");
-    let date_str = match fs::metadata("/") {
+    let date_str = String::from("1970010100:00:00.000000000+0000");
+    let wine_prefix = wine_prefix_dir();
+    if wine_prefix.is_err() {
+        return date_str;
+    }
+    let wine_prefix = wine_prefix.unwrap();
+    let date_str = match fs::metadata(wine_prefix.join("drive_c")) {
         Ok(metadata) => {
-            if let Some(creation_time) = FileTime::from_creation_time(&metadata) {
-                // Convert Unix timestamp to a DateTime
-                let datetime = Utc.timestamp_nanos(creation_time.unix_seconds() * 1_000_000_000);
-                // Format the DateTime
-                return datetime.format("%Y-%m-%d%H:%M:%S%.9f%z").to_string();
-            }
-
-            date_str
+            let nsec = (metadata.mtime_nsec() / 1_000_000) * 1_000_000;
+            // Convert Unix timestamp to a DateTime
+            let datetime = Utc.timestamp_nanos((metadata.mtime() * 1_000_000_000) + nsec);
+            // Format the DateTime
+            return datetime.format("%Y%m%d%H%M%S%.6f+000").to_string();
         }
         Err(_) => date_str,
     };
@@ -455,23 +491,26 @@ fn get_root_creation_str() -> String {
 }
 
 #[cfg(unix)]
-fn generate_pci_pnp_id(version: u32, vendor: Option<u16>, device: Option<u16>, revision: Option<u16>) -> String {
+fn generate_pci_pnp_id(
+    version: u32,
+    vendor: Option<u16>,
+    device: Option<u16>,
+    revision: Option<u16>,
+) -> String {
     let mut sections = vec![];
 
     sections.push(format!("VEN_{:04X}", vendor.unwrap_or(0)));
     sections.push(format!("DEV_{:04X}", device.unwrap_or(0)));
     sections.push(format!("SUBSYS_{:08X}", 0));
-    if version == 1{
+    if version < 4 {
         sections.push(format!("REV_{:02X}", revision.unwrap_or(0)));
-    }
-    else {
+    } else {
         // TODO: check how this looks on windows
         sections.push(format!("REV_{:02X}\\0", revision.unwrap_or(0)));
         sections.push(format!("{:08X}", 0xDEADBEEFu32));
         sections.push(format!("{:X}", 0));
         sections.push(format!("{:04X}", 0xDEAD));
     }
-
 
     format!("PCI\\{}", sections.join("&"))
 }

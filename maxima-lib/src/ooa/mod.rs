@@ -61,8 +61,6 @@ pub enum OOAState {
     SignatureEncoded,
     /// This game expects the license to have its signature decoded
     SignatureDecoded,
-    // This game uses the old machine hash format
-    OldMachineHash,
 }
 
 pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
@@ -75,11 +73,54 @@ pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
         return OOAState::SignatureEncoded;
     }
 
-    if core_dir.join("ActivationUI.exe").exists() {
-        return OOAState::OldMachineHash;
+    OOAState::SignatureDecoded
+}
+
+pub async fn detect_ooa_version(game_path: PathBuf) -> Result<u32> {
+    #[cfg(unix)]
+    use crate::unix::fs::case_insensitive_path;
+    let activation_dll = game_path.join("Core/activation.dll");
+    let awc = game_path.join("Core/awc.dll");
+
+    #[cfg(unix)]
+    let activation_dll = case_insensitive_path(activation_dll).await;
+    #[cfg(unix)]
+    let awc = case_insensitive_path(awc).await;
+
+    let dest_dll = if activation_dll.exists() {
+        activation_dll
+    } else {
+        awc
+    };
+
+    if !dest_dll.exists() {
+        return Ok(1);
     }
 
-    OOAState::SignatureDecoded
+    let image = tokio::fs::read(dest_dll).await?;
+    let pe = pelite::PeFile::from_bytes(&image)?;
+
+    let version = pe.resources()?.version_info()?;
+    let version = if let Some(v) = version.fixed() {
+        v.dwProductVersion
+    } else {
+        return Ok(1);
+    };
+    let major = version.Major;
+    let minor = version.Minor;
+    let patch = version.Patch;
+
+    if major >= 5 {
+        return Ok(4);
+    } else if major == 4 && minor >= 7 && patch >= 6 {
+        return Ok(3);
+    } else if major == 4 && minor >= 7 {
+        return Ok(2);
+    } else if major >= 4 {
+        return Ok(1);
+    } else {
+        return Ok(0);
+    }
 }
 
 pub enum LicenseAuth {
@@ -121,12 +162,14 @@ pub async fn request_and_save_license(
         game_path = game_path.parent().unwrap().to_path_buf();
     }
 
-    let state = detect_ooa_state(game_path);
+    let state = detect_ooa_state(game_path.clone());
     if state == OOAState::Disabled {
         return Ok(());
     }
 
-    let hw_info = HardwareInfo::new(if state == OOAState::OldMachineHash { 1 } else { 2 })?;
+    let version = detect_ooa_version(game_path).await.unwrap_or(1);
+
+    let hw_info = HardwareInfo::new(version)?;
     let license = request_license(
         content_id,
         &hw_info.generate_hardware_hash(),
