@@ -426,7 +426,6 @@ impl HardwareInfo {
             3 => {
                 buffer.push(&self.bios_manufacturer);
                 buffer.push(&self.bios_sn);
-                buffer.push(&self.os_sn);
                 buffer.push(&self.volume_sn);
                 buffer.push(&gpu);
                 buffer.push(&self.cpu_details.manufacturer);

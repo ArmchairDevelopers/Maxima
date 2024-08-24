@@ -112,7 +112,7 @@ pub async fn detect_ooa_version(game_path: PathBuf) -> Result<u32> {
 
     if major >= 5 {
         return Ok(4);
-    } else if major == 4 && minor >= 7 && patch >= 6 {
+    } else if major == 4 && (minor > 7 || minor == 7 && patch >= 6) {
         return Ok(3);
     } else if major == 4 && minor >= 7 {
         return Ok(2);
