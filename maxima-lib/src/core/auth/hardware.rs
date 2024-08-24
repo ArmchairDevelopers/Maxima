@@ -22,7 +22,8 @@ impl Default for CpuDetails {
         };
         Self {
             flags,
-            ..Default::default()
+            manufacturer: String::default(),
+            brand_name: String::default(),
         }
     }
 }
@@ -450,7 +451,7 @@ impl HardwareInfo {
         }
         log::info!("Hardware hash string \"{}\"", final_data);
         let digest = ring::digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, final_data.as_bytes());
-        if self.version > 0 {
+        if self.version < 4 {
             // they fucked up the format and used :x instead of :02x
             digest
                 .as_ref()
