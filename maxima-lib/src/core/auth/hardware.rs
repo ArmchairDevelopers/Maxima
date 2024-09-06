@@ -14,14 +14,13 @@ pub struct CpuDetails {
 
 impl Default for CpuDetails {
     fn default() -> Self {
-        let flags = CpuidResult {
-            eax: 0,
-            ebx: 0,
-            ecx: 0,
-            edx: 0,
-        };
         Self {
-            flags,
+            flags: CpuidResult {
+                eax: 0,
+                ebx: 0,
+                ecx: 0,
+                edx: 0,
+            },
             manufacturer: String::default(),
             brand_name: String::default(),
         }
@@ -448,7 +447,7 @@ impl HardwareInfo {
             final_data.push_str(&self.cpu_details.brand_name);
             final_data.push(';');
         }
-        log::info!("Hardware hash string \"{}\"", final_data);
+        log::debug!("Hardware hash string \"{}\"", final_data);
         let digest = ring::digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, final_data.as_bytes());
         if self.version < 4 {
             // they fucked up the format and used :x instead of :02x

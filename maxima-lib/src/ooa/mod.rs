@@ -193,7 +193,7 @@ pub async fn request_license(
     let mut query = Vec::new();
     query.push(("contentId", content_id));
     query.push(("machineHash", machine_hash));
-    log::info!("Using hash {}", machine_hash);
+    log::debug!("Using hash {}", machine_hash);
 
     match auth {
         LicenseAuth::AccessToken(access_token) => {
