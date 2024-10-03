@@ -147,6 +147,8 @@ pub struct LocalizedInterfaceSettings {
     pub header: String,
     /// Label for a combo box to select the frontend's language
     pub language: String,
+    /// Label for a checkbox to enable background videos
+    pub videos: String,
 }
 
 #[derive(Deserialize)]

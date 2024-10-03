@@ -1,12 +1,38 @@
 use anyhow::{Ok, Result, bail};
 use egui::Context;
 use log::{debug, info};
-use maxima::{core::{service_layer::{ServiceGame, ServiceGameImagesRequestBuilder, ServiceLayerClient, SERVICE_REQUEST_GAMEIMAGES}, LockedMaxima}, util::native::maxima_dir};
+use maxima::{core::{service_layer::{ServiceGame, ServiceGameHubCollection, ServiceGameImagesRequestBuilder, ServiceHeroBackgroundImageRequestBuilder, ServiceLayerClient, SERVICE_REQUEST_GAMEIMAGES, SERVICE_REQUEST_GETHEROBACKGROUNDIMAGE}, LockedMaxima}, util::native::maxima_dir};
 use std::{fs, sync::mpsc::Sender};
 
 use crate::{
     bridge_thread::{InteractThreadGameListResponse, MaximaLibResponse}, ui_image::UIImageCacheLoaderCommand, GameDetailsWrapper, GameInfo
 };
+
+fn get_preferred_bg_hero(heroes: &Option<ServiceGameHubCollection>) -> Option<String> {
+    if heroes.is_none() {
+        return None
+    }
+    let bg = heroes.as_ref().unwrap().items().get(0);
+
+    if bg.is_none() {
+        return None;
+    }
+    let bg = bg.as_ref().unwrap().hero_background();
+
+    if let Some(img) = bg.aspect_10x3_image() {
+        return Some(img.path().clone());
+    }
+
+    if let Some(img) = bg.aspect_2x1_image() {
+        return Some(img.path().clone());
+    }
+
+    if let Some(img) = bg.aspect_16x9_image() {
+        return Some(img.path().clone());
+    }
+
+    None    
+}
 
 async fn get_preferred_hero_image(images: &Option<ServiceGame>) -> Option<String> {
     if images.is_none() {
@@ -56,22 +82,24 @@ fn get_logo_image(images: &Option<ServiceGame>) -> Option<String> {
 
 async fn handle_images(slug: String, locale: String, has_hero: bool, has_logo: bool, channel: Sender<UIImageCacheLoaderCommand>, service_layer: ServiceLayerClient) -> Result<()> {
     debug!("handling image downloads for {}", &slug);
-    let images = service_layer
-    .request(SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder::default()
-    .should_fetch_context_image(!has_logo)
-    .should_fetch_backdrop_images(!has_hero)
-    .game_slug(slug.clone())
-    .locale(locale.clone())
-    .build()?).await?;
+    let g_images = if has_hero && has_logo { None } else {
+        service_layer
+        .request(SERVICE_REQUEST_GAMEIMAGES, ServiceGameImagesRequestBuilder::default()
+        .should_fetch_context_image(!has_logo)
+        .should_fetch_backdrop_images(!has_hero)
+        .game_slug(slug.clone())
+        .locale(locale.clone())
+        .build()?).await?
+    };
 
     if !has_hero {
-        if let Some(hero) = get_preferred_hero_image(&images).await {
+        if let Some(hero) = get_preferred_hero_image(&g_images).await {
             channel.send(UIImageCacheLoaderCommand::ProvideRemote(crate::ui_image::UIImageType::Hero(slug.clone()), hero)).unwrap()
         }
     }
 
     if !has_logo {
-        if let Some(logo) = get_logo_image(&images) {
+        if let Some(logo) = get_logo_image(&g_images) {
             channel.send(UIImageCacheLoaderCommand::ProvideRemote(crate::ui_image::UIImageType::Logo(slug), logo))?
         } else {
             channel.send(UIImageCacheLoaderCommand::Stub(crate::ui_image::UIImageType::Logo(slug)))?
@@ -106,17 +134,33 @@ pub async fn get_games_request(
     }
 
     for game in owned_games {
-        info!("processing {}", &game.base_offer().slug());
+        let slug = game.base_offer().slug().clone();
+        info!("processing {}", &slug);
+
+        // it'd be better if we could do this in the task but by then the info is long gone
+        let h_images: Option<ServiceGameHubCollection> = {
+            service_layer.request(SERVICE_REQUEST_GETHEROBACKGROUNDIMAGE, 
+            ServiceHeroBackgroundImageRequestBuilder::default()
+            .game_slug(slug.clone())
+            .locale(locale.clone())
+            .build()?).await?
+        };
+
         let game_info = GameInfo {
-            slug: game.base_offer().slug().to_string(),
+            slug: slug.clone(),
             offer: game.base_offer().offer().offer_id().to_string(),
             name: game.name(),
             details: GameDetailsWrapper::Unloaded,
+            bg_video: if let Some(imgs) = &h_images {
+                if let Some(vid) = imgs.items().get(0).unwrap().background_video() {
+                    vid.url().clone()
+                } else { None }
+            } else { None },
             dlc: game.extra_offers().clone(),
             installed: game.base_offer().installed().await,
             has_cloud_saves: game.base_offer().offer().has_cloud_save(),
         };
-        let slug = game_info.slug.clone();
+        
         let settings = crate::GameSettings {
             //TODO: eventually support cloud saves, the option is here for that but for now, keep it disabled in ui!
             cloud_saves: true,
@@ -129,6 +173,11 @@ pub async fn get_games_request(
         });
         channel.send(res)?;
         
+        let background_hero = maxima_dir()
+            .unwrap()
+            .join("cache/ui/images/")
+            .join(&slug)
+            .join("background.jpg");
         let game_hero = maxima_dir()
             .unwrap()
             .join("cache/ui/images/")
@@ -141,8 +190,9 @@ pub async fn get_games_request(
             .join("logo.png");
         let has_hero = fs::metadata(&game_hero).is_ok();
         let has_logo = fs::metadata(&game_logo).is_ok();
+        let has_background = fs::metadata(&background_hero).is_ok();
 
-        if !has_hero || !has_logo {
+        if !has_hero || !has_logo{
             //we're like 20 tasks deep i swear but this shit's gonna be real fast, trust
             let slug_send = slug.clone();
             let locale_send = locale.clone();
@@ -151,6 +201,12 @@ pub async fn get_games_request(
             tokio::task::spawn(async move { handle_images(slug_send, locale_send, has_hero, has_logo, channel_send, service_layer_send).await });
             tokio::task::yield_now().await;
 
+        }
+    
+        if !has_background {
+            if let Some(background_image) = get_preferred_bg_hero(&h_images) {
+                channel1.send(UIImageCacheLoaderCommand::ProvideRemote(crate::ui_image::UIImageType::Background(slug.clone()), background_image)).unwrap()
+            }
         }
 
         egui::Context::request_repaint(&ctx);

@@ -1,4 +1,5 @@
 #![feature(slice_pattern)]
+extern crate ffmpeg_next as ffmpeg;
 use anyhow::bail;
 use clap::{arg, command, Parser};
 
@@ -8,6 +9,7 @@ use egui::style::{ScrollStyle, Spacing};
 use egui::Style;
 use log::{error, warn};
 use maxima::core::library::OwnedOffer;
+use renderers::media_player::{Player, State};
 use strum_macros::EnumIter;
 use views::downloads_view::{downloads_view, QueuedDownload};
 use views::undefinied_view::coming_soon_view;
@@ -82,6 +84,12 @@ struct Args {
 #[tokio::main]
 async fn main() {
     init_logger();
+    let ffmpeg_success = if let Err(err) = ffmpeg::init() {
+        log::error!("Unable to initialize ffmpeg {err:?}");
+        false
+    } else {
+        true
+    };
     let mut args = Args::parse();
 
     if !std::env::var("MAXIMA_PACKAGED").is_ok_and(|var| var == "1") {
@@ -128,7 +136,7 @@ async fn main() {
         "Maxima",
         native_options,
         Box::new(move |cc| {
-            let app = MaximaEguiApp::new(cc, args);
+            let app = MaximaEguiApp::new(cc, args, ffmpeg_success);
             // Run initialization code that needs access to the UI here, but DO NOT run any long-runtime functions here,
             // as it's before the UI is shown
             if args.no_login {
@@ -226,6 +234,7 @@ pub struct GameInfo {
     name: String,
     /// Game info
     details: GameDetailsWrapper,
+    bg_video: Option<String>, // not the best place to put it
     dlc: Vec<OwnedOffer>,
     installed: bool,
     has_cloud_saves: bool,
@@ -293,6 +302,8 @@ pub struct MaximaEguiApp {
     app_bg_renderer: Option<AppBgRenderer>,
     /// Image cache
     img_cache: UIImageCache,
+    /// Renderer for the app's background videos
+    app_bg_media_player: Option<Player>,
     /// Translations
     locale: TranslationManager, 
     /// If a core thread has crashed and made the UI unstable
@@ -324,7 +335,8 @@ pub enum FrontendLanguage {
 pub struct FrontendSettings {
     default_install_folder: String,
     language: FrontendLanguage,
-    game_settings: HashMap<String, GameSettings>
+    game_settings: HashMap<String, GameSettings>,
+    videos: bool,
 }
 
 impl FrontendSettings {
@@ -333,6 +345,7 @@ impl FrontendSettings {
             default_install_folder: String::new(),
             language: FrontendLanguage::SystemDefault,
             game_settings: HashMap::new(),
+            videos: true,
         }
     }
 }
@@ -342,7 +355,7 @@ const F9B233: Color32 = Color32::from_rgb(249, 178, 51);
 const WIDGET_HOVER: Color32 = Color32::from_rgb(255, 188, 61);
 
 impl MaximaEguiApp {
-    fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, args: Args, ffmpeg_success: bool) -> Self {
         let style: Style = Style {
             spacing: Spacing {
                 scroll: ScrollStyle {
@@ -463,6 +476,9 @@ impl MaximaEguiApp {
             game_view_bg_renderer: GameViewBgRenderer::new(cc),
             app_bg_renderer: AppBgRenderer::new(cc),
             img_cache,
+            app_bg_media_player: if settings.videos && ffmpeg_success {
+                Some(Player::new(&cc.egui_ctx))
+            } else { None },
             locale: TranslationManager::new(&settings.language),
             critical_bg_thread_crashed: false,
             backend: BridgeThread::new(&cc.egui_ctx, remote_provider_channel), //please don't fucking break
@@ -638,6 +654,7 @@ impl eframe::App for MaximaEguiApp {
                 let has_game_img = self.backend_state == BackendStallState::BingChilling && self.games.len() > 0;
                 let gaming = self.page_view == PageType::Games && has_game_img;
                 let how_game: f32 = ctx.animate_bool(egui::Id::new("MainAppBackgroundGamePageFadeBool"), gaming);
+                
                 if has_game_img
                 {
                     if self.game_sel.is_empty() && self.games.len() > 0 {
@@ -645,14 +662,56 @@ impl eframe::App for MaximaEguiApp {
                             self.game_sel = key.clone()
                         }
                     }
-                    //TODO: background
-                    match &self.img_cache.get(ui_image::UIImageType::Hero(self.games[&self.game_sel].slug.clone())) {
-                        Some(tex) => render.draw(ui, fullrect, tex.size_vec2(), tex.id(), how_game),
-                        None => { render.draw(ui, fullrect, fullrect.size(), TextureId::Managed(1), 0.0); },
+                    let game = &self.games[&self.game_sel];
+
+                    let player_state: Option<(TextureId, Vec2)> = {
+                        match &mut self.app_bg_media_player {
+                            Some(player) => {
+                                if let Some(video) = &game.bg_video {
+                                    player.start(&video);
+                                    match player.state() {
+                                        State::Paused => {
+                                            if gaming {
+                                                player.unpause();
+                                            }
+                                            Some((player.texture(), player.size()))
+                                        }
+                                        State::Playing => {
+                                            if !gaming {
+                                                player.pause();
+                                            }
+                                            if player.ready_to_show() {
+                                                Some((player.texture(), player.size()))
+                                            } else {
+                                                None
+                                            }
+                                        },
+                                        State::EndOfFile | State::Stopped => {
+                                            None
+                                        }
+                                    }
+                                }
+                                else {
+                                    player.stop();
+                                    None
+                                }
+                            },
+                            None => None
+
+                        }
+                    };
+
+                    if let Some((tex, size)) = player_state {
+                        render.draw(ui, fullrect, size, tex, how_game);
+                    } else if let Some(img) = &self.img_cache.get(ui_image::UIImageType::Background(game.slug.clone())) {
+                        render.draw(ui, fullrect, img.size_vec2(), img.id(), how_game);
+                    } else {
+                        render.draw(ui, fullrect, fullrect.size(), TextureId::Managed(1), 0.0);
                     }
                 } else {
                     render.draw(ui, fullrect, fullrect.size(), TextureId::Managed(1), 0.0);
                 }
+                
             }
             let app_rect = ui.available_rect_before_wrap().clone();
             match self.backend_state {
