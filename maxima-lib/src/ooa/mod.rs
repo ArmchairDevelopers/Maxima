@@ -207,7 +207,7 @@ pub async fn request_license(
     query.push(("machineHash", machine_hash));
     let nonce: String = rand::random_iter::<u8>().take(4).map(|byte| format!("{byte:02x}")).collect();
     query.push(("nonce", &nonce));
-    log::debug!("Using hash {}", machine_hash);
+    debug!("Using hash {}", machine_hash);
 
     match auth {
         LicenseAuth::AccessToken(access_token) => {
@@ -295,7 +295,7 @@ pub async fn save_license(license: &License, state: OOAState, path: PathBuf) -> 
 pub async fn save_licenses(license: &License, state: OOAState) -> Result<()> {
     let path = get_license_dir()?;
 
-    log::debug!("Saving the license {license:#?}");
+    debug!("Saving the license {license:#?}");
     save_license(
         &license,
         state,
