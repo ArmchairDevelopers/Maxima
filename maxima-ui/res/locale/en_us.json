@@ -123,7 +123,8 @@
             "cloud_saves": "Cloud Saves",
             "launch_arguments": "Launch Arguments",
             "executable_override": "Executable Override",
-            "uninstall": "Uninstall"
+            "uninstall": "Uninstall",
+            "version": "Version {version}"
         }
     }
 }

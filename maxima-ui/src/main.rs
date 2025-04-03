@@ -211,6 +211,11 @@ impl GameSettings {
 }
 
 #[derive(Clone)]
+pub struct GameVersionInfo {
+    installed: String,
+}
+
+#[derive(Clone)]
 pub struct GameInfo {
     /// Origin slug of the game
     slug: String,
@@ -220,6 +225,7 @@ pub struct GameInfo {
     name: String,
     /// Game info
     details: GameDetailsWrapper,
+    version: GameVersionInfo,
     dlc: Vec<OwnedOffer>,
     installed: bool,
     has_cloud_saves: bool,
@@ -809,8 +815,14 @@ impl MaximaEguiApp {
 
                                         ui.separator();
                                     }
+                                    ui.allocate_space(ui.available_size_before_wrap() - vec2(0.0, ui.spacing().interact_size.y));
 
-                                    ui.add_enabled(false, egui::Button::new(format!("  {}  ", &self.locale.localization.modals.game_settings.uninstall.to_ascii_uppercase())));
+                                    ui.horizontal(|ui| {
+                                        ui.label(positional_replace!(self.locale.localization.modals.game_settings.version, "version", &game.version.installed));
+                                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.add_enabled(false, egui::Button::new(format!("  {}  ", &self.locale.localization.modals.game_settings.uninstall.to_ascii_uppercase())));
+                                        });
+                                    });
                                 } else {
                                     ui.label(&self.locale.localization.modals.game_settings.not_installed);
                                 }

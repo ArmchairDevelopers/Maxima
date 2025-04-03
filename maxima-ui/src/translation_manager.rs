@@ -72,6 +72,8 @@ pub struct LocalizedGameSettingsModal {
     pub executable_override: String,
     /// Button that initates uninstallation
     pub uninstall: String,
+    /// Version label
+    pub version: String,
 }
 
 #[derive(Deserialize)]
