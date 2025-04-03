@@ -213,6 +213,8 @@ impl GameSettings {
 #[derive(Clone)]
 pub struct GameVersionInfo {
     installed: String,
+    latest: String,
+    mandatory: bool,
 }
 
 #[derive(Clone)]

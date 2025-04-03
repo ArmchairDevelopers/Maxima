@@ -209,6 +209,13 @@ pub async fn get_games_request(
         let slug = game.base_offer().slug().clone();
         info!("processing {}", &slug);
 
+        let downloads = game.base_offer().offer().downloads();
+        let opt = if downloads.len() == 1 {
+            &downloads[0]
+        } else {
+            downloads.iter().find(|item| item.download_type() == "LIVE").unwrap()
+        };
+
         let version =
             if let std::result::Result::Ok(version) = game.base_offer().installed_version().await {
                 version
@@ -223,6 +230,8 @@ pub async fn get_games_request(
             details: GameDetailsWrapper::Unloaded,
             version: GameVersionInfo {
                 installed: version,
+                latest: opt.version().to_owned(),
+                mandatory: opt.treat_updates_as_mandatory().clone()
             },
             dlc: game.extra_offers().clone(),
             installed: game.base_offer().is_installed().await,

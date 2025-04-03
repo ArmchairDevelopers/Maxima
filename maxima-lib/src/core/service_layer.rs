@@ -603,6 +603,19 @@ service_layer_type!(GetLegacyCatalogDefsRequest, {
     locale: Locale,
 });
 
+service_layer_type!(LegacyDownloadMetadata, {
+    igo_api_enabled: bool,
+    download_type: String,
+    version: String,
+    execute_elevated: bool,
+    build_release_version: String,
+    build_live_date: String,
+    build_meta_data: String,
+    game_version: Option<String>,
+    treat_updates_as_mandatory: bool,
+    enable_differential_update: bool,
+});
+
 service_layer_type!(LegacyOffer, {
     offer_id: String,
     content_id: String,
@@ -619,7 +632,7 @@ service_layer_type!(LegacyOffer, {
     display_name: String,
     display_type: String,
     dip_manifest_relative_path: Option<String>,
-    //downloads: Vec<ServiceAvailableBuild>,
+    downloads: Vec<ServiceLegacyDownloadMetadata>,
     is_downloadable: bool,
     cloud_save_configuration_override: Option<String>,
 });
