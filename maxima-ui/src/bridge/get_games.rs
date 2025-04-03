@@ -231,7 +231,7 @@ pub async fn get_games_request(
             version: GameVersionInfo {
                 installed: version,
                 latest: opt.version().to_owned(),
-                mandatory: opt.treat_updates_as_mandatory().clone()
+                mandatory: opt.treat_updates_as_mandatory().clone(),
             },
             dlc: game.extra_offers().clone(),
             installed: game.base_offer().is_installed().await,
