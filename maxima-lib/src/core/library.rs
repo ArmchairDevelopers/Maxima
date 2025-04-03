@@ -29,7 +29,7 @@ pub struct OwnedOffer {
 }
 
 impl OwnedOffer {
-    pub async fn installed(&self) -> bool {
+    pub async fn is_installed(&self) -> bool {
         let path =
             parse_registry_path(&self.offer.install_check_override().as_ref().unwrap()).await;
         // If it wasn't replaced...

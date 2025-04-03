@@ -215,7 +215,7 @@ pub async fn get_games_request(
             name: game.name(),
             details: GameDetailsWrapper::Unloaded,
             dlc: game.extra_offers().clone(),
-            installed: game.base_offer().installed().await,
+            installed: game.base_offer().is_installed().await,
             has_cloud_saves: game.base_offer().offer().has_cloud_save(),
         };
         let slug = game_info.slug.clone();
