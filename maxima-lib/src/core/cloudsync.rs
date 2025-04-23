@@ -267,10 +267,6 @@ impl<'a> CloudSyncLock<'a> {
         for i in 0..authorizations.request.len() {
             let auth_req = &authorizations.request[i];
             let mut req = self.client.get(&auth_req.url);
-            for header in &auth_req.headers.header {
-                req = req.header(&header.attr_key, &header.attr_value);
-            }
-
             let res = req.send().await?;
             if !res.status().is_success() {
                 // it will see an error message as a valid response and overwrite the save.
