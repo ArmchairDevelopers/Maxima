@@ -187,10 +187,11 @@ impl<'a> CloudSyncLock<'a> {
             .put(format!("{}/lock/delete/{}", API_CLOUDSYNC, user_id))
             .header(AUTH_HEADER, token)
             .header(LOCK_HEADER, &self.lock)
+            .header("Content-Length", 0)
             .send()
             .await?;
 
-        res.text().await?;
+        res.error_for_status()?;
 
         debug!("Released CloudSync {} {}", self.mode.key(), self.lock);
         Ok(())
