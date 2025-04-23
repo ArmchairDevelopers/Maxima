@@ -184,7 +184,7 @@ impl<'a> CloudSyncLock<'a> {
 
         let res = self
             .client
-            .put(format!("{}/lock/delete/{}", API_CLOUDSYNC, user_id))
+            .delete(format!("{}/lock/delete/{}", API_CLOUDSYNC, user_id))
             .header(AUTH_HEADER, token)
             .header(LOCK_HEADER, &self.lock)
             .header("Content-Length", 0)
