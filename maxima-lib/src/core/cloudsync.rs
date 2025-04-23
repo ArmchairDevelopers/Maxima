@@ -272,6 +272,11 @@ impl<'a> CloudSyncLock<'a> {
             }
 
             let res = req.send().await?;
+            if !res.status().is_success() {
+                // it will see an error message as a valid response and overwrite the save.
+                // ask me how i know.
+                bail!("{:?}: {}", res.status(), res.text().await?);
+            }
             let path = paths.get(&auth_req.attr_id).unwrap();
 
             debug!(
@@ -392,7 +397,7 @@ impl<'a> CloudSyncLock<'a> {
             .send()
             .await?;
 
-        let text = res.text().await?;
+        let text = res.error_for_status()?.text().await?;
         let authorizations: CloudSyncAuthorizedRequests = quick_xml::de::from_str(&text)?;
 
         for i in 0..authorizations.request.len() {
