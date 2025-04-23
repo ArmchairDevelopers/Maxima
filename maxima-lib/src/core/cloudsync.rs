@@ -28,8 +28,8 @@ pub enum CloudSyncLockMode {
 impl CloudSyncLockMode {
     pub fn key(&self) -> &'static str {
         match self {
-            CloudSyncLockMode::Read => "readlock",
-            CloudSyncLockMode::Write => "writelock",
+            CloudSyncLockMode::Read => "lock/read",
+            CloudSyncLockMode::Write => "lock/write",
         }
     }
 }
@@ -184,7 +184,7 @@ impl<'a> CloudSyncLock<'a> {
 
         let res = self
             .client
-            .put(format!("{}/lock/{}?status=commit", API_CLOUDSYNC, user_id))
+            .put(format!("{}/lock/delete/{}", API_CLOUDSYNC, user_id))
             .header(AUTH_HEADER, token)
             .header(LOCK_HEADER, &self.lock)
             .send()
@@ -215,19 +215,21 @@ impl<'a> CloudSyncLock<'a> {
 
             let file = OpenOptions::new().read(true).open(path.clone()).await;
 
-            if let Ok(file) = file {
+            let md5 = if let Ok(file) = file {
                 let md5 = calc_file_md5(file).await?;
                 if let Some(_) = self.manifest.file_by_md5(&md5) {
                     debug!("Skipping CloudSync read {}", md5);
                     continue;
-                }
-            }
+                } 
+                md5
+            } else { continue; };
 
             value.request.push(CloudSyncRequest {
                 attr_id: i.to_string(),
                 verb: "GET".to_owned(),
                 resource: self.manifest.file[i].attr_href.to_owned(),
                 content_type: None,
+                md5,
             });
 
             paths.insert(i.to_string(), path);
@@ -238,14 +240,20 @@ impl<'a> CloudSyncLock<'a> {
         }
 
         let (token, user_id) = acquire_auth(self.auth).await?;
-        let body = quick_xml::se::to_string(&value)?.replace("CloudSyncRequests", "requests");
+        let body = quick_xml::se::to_string(&value);
+        let body = match body {
+            Ok(res) => res.replace("CloudSyncRequests", "requests"),
+            Err(err) => {
+                bail!("Failed to parse body: {}\n{:?}", err, &value)
+            }
+        };
 
         let res = self
             .client
-            .put(format!("{}/authorize/{}", API_CLOUDSYNC, user_id))
+            .put(format!("{}/lock/authorize/{}", API_CLOUDSYNC, user_id))
             .header(AUTH_HEADER, token)
             .header(LOCK_HEADER, &self.lock)
-            .header("Content-Type", "application/xml")
+            .header("Content-Type", "text/xml")
             .body(body.to_owned())
             .send()
             .await?;
@@ -309,6 +317,7 @@ impl<'a> CloudSyncLock<'a> {
             verb: "PUT".to_owned(),
             resource: "manifest.xml".to_owned(),
             content_type: Some("text/xml".to_owned()),
+            md5: String::new(), // this is gonna bite me in the ass
         });
 
         let mut data = HashMap::new();
@@ -326,13 +335,14 @@ impl<'a> CloudSyncLock<'a> {
             }
 
             let name = unsubstitute_paths(&path);
-            let write_data = WriteData::File(name, file, md5);
+            let write_data = WriteData::File(name, file, md5.clone());
 
             auth_reqs.request.push(CloudSyncRequest {
                 attr_id: i.to_string(),
                 verb: "PUT".to_owned(),
                 resource: write_data.file_key().await?,
                 content_type: Some("binary/octet-stream".to_owned()),
+                md5,
             });
 
             data.insert(i, write_data);
@@ -371,7 +381,7 @@ impl<'a> CloudSyncLock<'a> {
 
         let res = self
             .client
-            .put(format!("{}/authorize/{}", API_CLOUDSYNC, user_id))
+            .put(format!("{}/lock/authorize/{}", API_CLOUDSYNC, user_id))
             .header(AUTH_HEADER, token)
             .header(LOCK_HEADER, &self.lock)
             .header("Content-Type", "application/xml")
@@ -489,6 +499,7 @@ impl CloudSyncClient {
                 id
             ))
             .header(AUTH_HEADER, token)
+            .header("Content-Length", 0)
             .send()
             .await?;
         let lock = res.headers().get("x-origin-sync-lock");
@@ -646,6 +657,8 @@ cloudsync_type!(
     Sync;
     attr {},
     data {
+        host: String,
+        root: String,
         manifest: String,
     }
 );
@@ -658,6 +671,7 @@ cloudsync_type!(
     data {
         verb: String,
         resource: String,
+        md5: String,        
 
         #[serde(rename = "content-type")]
         content_type: Option<String>,
