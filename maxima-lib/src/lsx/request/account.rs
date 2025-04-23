@@ -2,7 +2,8 @@ use anyhow::Result;
 
 use crate::{
     core::service_layer::{
-        ServiceEntitlement, ServiceSdkEntitlementsRequestBuilder, ServiceSdkEntitlementsResult, SERVICE_REQUEST_SDKENTITLEMENTS
+        ServiceEntitlement, ServiceSdkEntitlementsRequestBuilder, ServiceSdkEntitlementsResult,
+        SERVICE_REQUEST_SDKENTITLEMENTS,
     },
     lsx::{
         connection::LockedConnectionState,
@@ -23,17 +24,19 @@ pub async fn handle_query_entitlements_request(
 
     let mut entitlements: Vec<ServiceEntitlement> = Vec::new();
 
-    
-    let response: ServiceSdkEntitlementsResult = service_layer.request(SERVICE_REQUEST_SDKENTITLEMENTS, 
-    ServiceSdkEntitlementsRequestBuilder::default()
-    .page_number(1)
-    .page_size(100)
-    .product_ids(Vec::new())
-    .include_child_groups(false)
-    .entitlement_tag("".to_string())
-    .group_names([request.attr_Group.clone()].to_vec())
-    .build()?
-    ).await?;
+    let response: ServiceSdkEntitlementsResult = service_layer
+        .request(
+            SERVICE_REQUEST_SDKENTITLEMENTS,
+            ServiceSdkEntitlementsRequestBuilder::default()
+                .page_number(1)
+                .page_size(100)
+                .product_ids(Vec::new())
+                .include_child_groups(false)
+                .entitlement_tag("".to_string())
+                .group_names([request.attr_Group.clone()].to_vec())
+                .build()?,
+        )
+        .await?;
 
     entitlements.append(&mut response.sdk_entitlements().entitlements().clone());
     // there's some hints of pagination here but i'm not sure how to handle that :)

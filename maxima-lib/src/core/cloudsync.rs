@@ -220,9 +220,11 @@ impl<'a> CloudSyncLock<'a> {
                 if let Some(_) = self.manifest.file_by_md5(&md5) {
                     debug!("Skipping CloudSync read {}", md5);
                     continue;
-                } 
+                }
                 md5
-            } else { continue; };
+            } else {
+                continue;
+            };
 
             value.request.push(CloudSyncRequest {
                 attr_id: i.to_string(),
@@ -671,7 +673,7 @@ cloudsync_type!(
     data {
         verb: String,
         resource: String,
-        md5: String,        
+        md5: String,
 
         #[serde(rename = "content-type")]
         content_type: Option<String>,
