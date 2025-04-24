@@ -1,13 +1,12 @@
 use std::{
     collections::HashMap,
-    env,
     path::{Path, PathBuf},
 };
 
 use anyhow::{bail, Context, Result};
 use derive_getters::Getters;
 use futures::StreamExt;
-use log::debug;
+use log::{debug, error};
 use reqwest::{Client, ClientBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -51,7 +50,7 @@ async fn acquire_auth(auth: &LockedAuthStorage) -> Result<(String, String)> {
 
 #[cfg(windows)]
 fn home_dir() -> PathBuf {
-    PathBuf::from(match env::var_os("USERPROFILE") {
+    PathBuf::from(match std::env::var_os("USERPROFILE") {
         Some(user_profile) => user_profile,
         None => "C:\\Users\\Public".into(),
     })
@@ -269,9 +268,15 @@ impl<'a> CloudSyncLock<'a> {
             let mut req = self.client.get(&auth_req.url);
             let res = req.send().await?;
             if !res.status().is_success() {
-                // it will see an error message as a valid response and overwrite the save.
-                // ask me how i know.
-                bail!("{:?}: {}", res.status(), res.text().await?);
+                // If the request is invalid, S3 will return an error *and* include that error in the body.
+                // DO NOT save the body to disk if it's an error. It will corrupt your save data.
+                // Ask me how I know.
+                error!(
+                    "Failed to download CloudSync file: {:?}: {}",
+                    res.status(),
+                    res.text().await?
+                );
+                continue;
             }
             let path = paths.get(&auth_req.attr_id).unwrap();
 
@@ -362,10 +367,10 @@ impl<'a> CloudSyncLock<'a> {
                 manifest.file.push(ele.clone());
             }
 
-            for ele in &data {
-                if let WriteData::File(name, file, hash) = ele.1 {
+            for (_, write_data) in &data {
+                if let WriteData::File(name, file, hash) = write_data {
                     let file = CloudSyncFile {
-                        attr_href: ele.1.file_key().await?,
+                        attr_href: write_data.file_key().await?,
                         attr_size: file.metadata().await?.len().to_string(),
                         attr_md5: Some(hash.to_owned()),
                         local_name: name.to_owned(),
@@ -420,7 +425,17 @@ impl<'a> CloudSyncLock<'a> {
             };
 
             req = req.header("Content-Length", length);
-            req.send().await.context(name)?.error_for_status()?;
+            let res = req.send().await.context(name)?;
+
+            if !res.status().is_success() {
+                error!(
+                    "Failed to upload CloudSync file {}: {} {}",
+                    auth_reqs.request[i].resource,
+                    res.status(),
+                    res.text().await?
+                );
+                continue;
+            }
 
             debug!(
                 "Uploaded CloudSync file [{:?}, {} bytes]",
