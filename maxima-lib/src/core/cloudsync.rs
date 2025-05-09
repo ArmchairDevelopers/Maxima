@@ -1,3 +1,19 @@
+/// Cloud sync is a process and a half. Here's a high-level overview of it:
+/// # Reading (pre-launch)
+/// - Call `/lock/read`, which gives us a link to an XML on S3:
+/// a manifest of all files in the cloud, along with their MD5 hash and last modified date
+/// - If you feel the need to update the local files:
+///   - Call `/lock/authorize` with a `Vec<CloudSyncRequest>` containing the corresponding `href` from the manifest
+///   - This will return an XML with S3 targets corresponding to the files. Download them (the response body is the file, verbatim) and write them.
+/// - Call `/lock/delete` to release the lock. **This is not optional**, however it will automatically release after 5-10 minutes.
+///
+/// # Writing (post-game)
+/// - Call `/lock/write` which has the same functionality to you, but locks *write* on the backend
+/// - If you feel the need to update cloud files:
+///   - Call `/lock/authorize` with a `Vec<CloudSyncRequest>`, creating details that match the file and keeping track of them for later
+///   - Push the files to the endpoints, along with a manifest outlining the files you uploaded and/or that are already there.
+/// - Call `/lock/delete`
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -218,7 +234,7 @@ impl<'a> CloudSyncLock<'a> {
             let md5 = if let Ok(file) = file {
                 let md5 = calc_file_md5(file).await?;
                 if let Some(_) = self.manifest.file_by_md5(&md5) {
-                    debug!("Skipping CloudSync read {}", md5);
+                    debug!("Skipping CloudSync read {}", &path.display());
                     continue;
                 }
                 md5
@@ -231,7 +247,7 @@ impl<'a> CloudSyncLock<'a> {
                 verb: "GET".to_owned(),
                 resource: self.manifest.file[i].attr_href.to_owned(),
                 content_type: None,
-                md5,
+                md5: None,
             });
 
             paths.insert(i.to_string(), path);
@@ -255,7 +271,7 @@ impl<'a> CloudSyncLock<'a> {
             .put(format!("{}/lock/authorize/{}", API_CLOUDSYNC, user_id))
             .header(AUTH_HEADER, token)
             .header(LOCK_HEADER, &self.lock)
-            .header("Content-Type", "text/xml")
+            .header("Content-Type", "application/xml")
             .body(body.to_owned())
             .send()
             .await?;
@@ -278,6 +294,7 @@ impl<'a> CloudSyncLock<'a> {
                 );
                 continue;
             }
+
             let path = paths.get(&auth_req.attr_id).unwrap();
 
             debug!(
@@ -326,7 +343,7 @@ impl<'a> CloudSyncLock<'a> {
             verb: "PUT".to_owned(),
             resource: "manifest.xml".to_owned(),
             content_type: Some("text/xml".to_owned()),
-            md5: String::new(), // this is gonna bite me in the ass
+            md5: None, // this is gonna bite me in the ass
         });
 
         let mut data = HashMap::new();
@@ -334,11 +351,15 @@ impl<'a> CloudSyncLock<'a> {
 
         let mut i = 1;
         for path in &self.allowed_files {
-            let file = OpenOptions::new().read(true).open(path.clone()).await?;
+            let file = OpenOptions::new().read(true).open(path.clone()).await;
+            if file.is_err() {
+                continue;
+            }
+            let file = file?;
 
             let md5 = calc_file_md5(file.try_clone().await?).await?;
             if let Some(file) = self.manifest.file_by_md5(&md5) {
-                debug!("Skipping CloudSync write {}", md5);
+                debug!("Skipping CloudSync write {}", &path.display());
                 skipped.push(file);
                 continue;
             }
@@ -351,14 +372,19 @@ impl<'a> CloudSyncLock<'a> {
                 verb: "PUT".to_owned(),
                 resource: write_data.file_key().await?,
                 content_type: Some("binary/octet-stream".to_owned()),
-                md5,
+                md5: Some(md5),
             });
 
             data.insert(i, write_data);
             i += 1;
         }
 
-        // Build manifest
+        // Don't bother uploading/updating the cloudsave data if there's no changes.
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        // Create a manifest that tells the cloud what files it does and is going to have.
         {
             let mut manifest = self.manifest.clone();
             manifest.file.clear();
@@ -690,7 +716,7 @@ cloudsync_type!(
     data {
         verb: String,
         resource: String,
-        md5: String,
+        md5: Option<String>,
 
         #[serde(rename = "content-type")]
         content_type: Option<String>,
