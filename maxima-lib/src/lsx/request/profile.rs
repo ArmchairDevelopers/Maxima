@@ -9,6 +9,7 @@ use crate::{
             LSXGetProfile, LSXGetProfileResponse, LSXImage, LSXPresence, LSXQueryFriends,
             LSXQueryFriendsResponse, LSXQueryImage, LSXQueryImageResponse, LSXQueryPresence,
             LSXQueryPresenceResponse, LSXResponseType, LSXSetPresence,
+            LSXGetBlockListResponse, LSXBlockedUser, LSXGetBlockList,
         },
     },
     make_lsx_handler_response,
@@ -210,6 +211,16 @@ pub async fn handle_query_friends_request(
     }
 
     make_lsx_handler_response!(Response, QueryFriendsResponse, { friend: lsx_friends })
+}
+
+pub async fn handle_get_block_list_request(
+    state: LockedConnectionState,
+    query: LSXGetBlockList,
+) -> Result<Option<LSXResponseType>> {
+
+    let mut list: Vec<LSXBlockedUser> = Vec::new();
+
+    make_lsx_handler_response!(Response, GetBlockListResponse, { attr_Return: "Success".to_string(), User: list})
 }
 
 pub async fn handle_query_image_request(
