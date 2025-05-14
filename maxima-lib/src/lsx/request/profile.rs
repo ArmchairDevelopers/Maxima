@@ -1,6 +1,9 @@
 use anyhow::Result;
 use log::{debug, info};
 
+use crate::core::service_layer::{
+    ServiceFriends, ServiceGetMyFriendsRequestBuilder, SERVICE_REQUEST_GETMYFRIENDS,
+};
 use crate::{
     lsx::{
         connection::LockedConnectionState,
@@ -220,8 +223,29 @@ pub async fn handle_get_block_list_request(
     state: LockedConnectionState,
     query: LSXGetBlockList,
 ) -> Result<Option<LSXResponseType>> {
-
     let mut list: Vec<LSXBlockedUser> = Vec::new();
+
+    let mut maxima = state.write().await;
+    let maxima = maxima.maxima().await;
+    let friends: ServiceFriends = maxima
+        .service_layer()
+        .request(
+            SERVICE_REQUEST_GETMYFRIENDS,
+            ServiceGetMyFriendsRequestBuilder::default()
+                .limit(100)
+                .offset(0)
+                .is_mutual_friends_enabled(false)
+                .build()?,
+        )
+        .await?;
+
+    for blocked in friends.blocked_players().items() {
+        list.push(LSXBlockedUser {
+            attr_UserId: blocked.pd().to_string(),
+            attr_EAID: "".to_string(),
+            attr_PersonaId: blocked.player_v2().psd().to_string(),
+        });
+    }
 
     make_lsx_handler_response!(Response, GetBlockListResponse, { attr_Return: "Success".to_string(), User: list})
 }
