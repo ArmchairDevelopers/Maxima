@@ -110,7 +110,7 @@ impl PreDiPManifest {
     }
 
     pub fn version(&self) -> Option<String> {
-        todo!()
+        Some(self.attr_gameVersion.clone())
     }
 
     #[cfg(unix)]
