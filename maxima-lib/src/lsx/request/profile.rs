@@ -5,11 +5,11 @@ use crate::{
     lsx::{
         connection::LockedConnectionState,
         types::{
-            LSXErrorSuccess, LSXFriend, LSXFriendState, LSXGetPresence, LSXGetPresenceResponse,
-            LSXGetProfile, LSXGetProfileResponse, LSXImage, LSXPresence, LSXQueryFriends,
-            LSXQueryFriendsResponse, LSXQueryImage, LSXQueryImageResponse, LSXQueryPresence,
-            LSXQueryPresenceResponse, LSXResponseType, LSXSetPresence,
-            LSXGetBlockListResponse, LSXBlockedUser, LSXGetBlockList,
+            LSXBlockedUser, LSXErrorSuccess, LSXFriend, LSXFriendState, LSXGetBlockList,
+            LSXGetBlockListResponse, LSXGetPresence, LSXGetPresenceResponse, LSXGetProfile,
+            LSXGetProfileResponse, LSXImage, LSXPresence, LSXQueryFriends, LSXQueryFriendsResponse,
+            LSXQueryImage, LSXQueryImageResponse, LSXQueryPresence, LSXQueryPresenceResponse,
+            LSXResponseType, LSXSetPresence,
         },
     },
     make_lsx_handler_response,
@@ -162,7 +162,9 @@ pub async fn handle_query_friends_request(
 
     let mut lsx_friends = Vec::new();
     for ele in friends {
-        if ele.relationship() != "FRIEND" { continue; }
+        if ele.relationship() != "FRIEND" {
+            continue;
+        }
         let mut presence = presence_store.get(ele.id());
         if presence.is_none() {
             presence = Some(

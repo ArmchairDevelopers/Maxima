@@ -35,8 +35,9 @@ use super::{
         igo::handle_show_igo_window_request,
         license::handle_license_request,
         profile::{
-            handle_get_block_list_request, handle_presence_request, handle_profile_request, handle_query_friends_request,
-            handle_query_image_request, handle_query_presence_request, handle_set_presence_request,
+            handle_get_block_list_request, handle_presence_request, handle_profile_request,
+            handle_query_friends_request, handle_query_image_request,
+            handle_query_presence_request, handle_set_presence_request,
         },
         progressive_install::{handle_pi_availability_request, handle_pi_installed_chunks_request},
         voip::handle_voip_status_request,
