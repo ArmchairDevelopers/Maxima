@@ -162,6 +162,7 @@ pub async fn handle_query_friends_request(
 
     let mut lsx_friends = Vec::new();
     for ele in friends {
+        if ele.relationship() != "FRIEND" { continue; }
         let mut presence = presence_store.get(ele.id());
         if presence.is_none() {
             presence = Some(
@@ -202,11 +203,11 @@ pub async fn handle_query_friends_request(
             attr_Title: "".to_string(),
             attr_UserId: ele.id().parse()?,
             attr_PersonaId: ele.pd().parse()?,
-            attr_AvatarId: "".to_string(),
+            attr_AvatarId: format!("user:{}", ele.id()).to_string(),
             attr_Group: "".to_string(),
             attr_GroupId: "".to_string(),
             attr_Presence: lsx_presence,
-            attr_State: LSXFriendState::None,
+            attr_State: LSXFriendState::Mutual,
         });
     }
 
