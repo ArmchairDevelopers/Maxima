@@ -168,6 +168,7 @@ pub async fn handle_query_friends_request(
         if ele.relationship() != "FRIEND" {
             continue;
         }
+        
         let mut presence = presence_store.get(ele.id());
         if presence.is_none() {
             presence = Some(
