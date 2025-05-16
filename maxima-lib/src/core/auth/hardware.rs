@@ -142,7 +142,7 @@ impl HardwareInfo {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn new(version: u32) -> anyhow::Result<Self> {
+    pub fn new(version: u32) -> Self {
         use std::{fs, path::Path, process::Command};
 
         let board_manufacturer = match fs::read_to_string("/sys/class/dmi/id/board_vendor") {
@@ -221,7 +221,7 @@ impl HardwareInfo {
         let cpu_details = Self::get_cpu_details();
         let hostname = gethostname().to_string_lossy().to_string();
 
-        Ok(Self {
+        Self {
             version,
             bios_manufacturer,
             bios_sn,
@@ -235,7 +235,7 @@ impl HardwareInfo {
             mac,
             cpu_details,
             hostname,
-        })
+        }
     }
 
     #[cfg(target_os = "macos")]

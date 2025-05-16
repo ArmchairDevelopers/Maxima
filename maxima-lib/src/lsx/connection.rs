@@ -15,12 +15,6 @@ use regex::Regex;
 use sysinfo::{Pid, PidExt, ProcessExt, System, SystemExt};
 use tokio::sync::{MutexGuard, RwLock};
 
-use crate::{
-    core::{launch::ActiveGameContext, LockedMaxima, Maxima, MaximaEvent},
-    lsx::types::LSXRequestType,
-    util::simple_crypto::{simple_decrypt, simple_encrypt},
-};
-
 use super::{
     request::{
         account::handle_query_entitlements_request,
@@ -47,6 +41,12 @@ use super::{
         create_lsx_message, LSXChallenge, LSXEvent, LSXEventType, LSXMessageType, LSXRequest,
         LSXResponse, LSX,
     },
+};
+use crate::core::auth::storage::TokenError;
+use crate::{
+    core::{launch::ActiveGameContext, LockedMaxima, Maxima, MaximaEvent},
+    lsx::types::LSXRequestType,
+    util::simple_crypto::{simple_decrypt, simple_encrypt},
 };
 
 const CORE_SENDER: &str = "EALS";
@@ -107,8 +107,8 @@ impl ConnectionState {
         self.maxima.clone()
     }
 
-    pub async fn access_token(&mut self) -> Result<String> {
-        Ok(self.maxima().await.access_token().await?)
+    pub async fn access_token(&mut self) -> Result<String, TokenError> {
+        self.maxima().await.access_token().await
     }
 
     pub fn queue_message(&mut self, message: LSX) -> Result<()> {

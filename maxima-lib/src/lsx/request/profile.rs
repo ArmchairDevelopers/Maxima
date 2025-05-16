@@ -1,4 +1,3 @@
-use anyhow::Result;
 use log::{debug, info};
 
 use crate::core::service_layer::{
@@ -7,6 +6,7 @@ use crate::core::service_layer::{
 use crate::{
     lsx::{
         connection::LockedConnectionState,
+        request::LSXRequestError,
         types::{
             LSXBlockedUser, LSXErrorSuccess, LSXFriend, LSXFriendState, LSXGetBlockList,
             LSXGetBlockListResponse, LSXGetPresence, LSXGetPresenceResponse, LSXGetProfile,
@@ -23,7 +23,7 @@ use crate::{
 pub async fn handle_profile_request(
     state: LockedConnectionState,
     _: LSXGetProfile,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let arc = state.write().await.maxima_arc();
     let maxima = arc.lock().await;
 
@@ -54,7 +54,7 @@ pub async fn handle_profile_request(
 pub async fn handle_presence_request(
     _: LockedConnectionState,
     _: LSXGetPresence,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     make_lsx_handler_response!(Response, GetPresenceResponse, {
        attr_UserId: 1005663144213,
        attr_Presence: LSXPresence::Ingame,
@@ -72,7 +72,7 @@ pub async fn handle_presence_request(
 pub async fn handle_set_presence_request(
     state: LockedConnectionState,
     request: LSXSetPresence,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     info!(
         "Setting Presence to {:?}: {}",
         request.attr_Presence,
@@ -112,7 +112,7 @@ pub async fn handle_set_presence_request(
 pub async fn handle_query_presence_request(
     state: LockedConnectionState,
     request: LSXQueryPresence,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let mut friends = Vec::new();
 
     let mut state = state.write().await;
@@ -156,7 +156,7 @@ pub async fn handle_query_presence_request(
 pub async fn handle_query_friends_request(
     state: LockedConnectionState,
     _: LSXQueryFriends,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let mut state = state.write().await;
     let mut maxima = state.maxima().await;
 
@@ -176,7 +176,8 @@ pub async fn handle_query_friends_request(
                     .basic(BasicPresence::Offline)
                     .status(String::new())
                     .game(None)
-                    .build()?,
+                    .build()
+                    .unwrap(),
             );
         }
 
@@ -223,7 +224,7 @@ pub async fn handle_query_friends_request(
 pub async fn handle_get_block_list_request(
     state: LockedConnectionState,
     _: LSXGetBlockList,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let mut list: Vec<LSXBlockedUser> = Vec::new();
 
     let mut maxima = state.write().await;
@@ -236,7 +237,8 @@ pub async fn handle_get_block_list_request(
                 .limit(100)
                 .offset(0)
                 .is_mutual_friends_enabled(false)
-                .build()?,
+                .build()
+                .unwrap(),
         )
         .await?;
 
@@ -254,7 +256,7 @@ pub async fn handle_get_block_list_request(
 pub async fn handle_query_image_request(
     state: LockedConnectionState,
     request: LSXQueryImage,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let parts = request.attr_ImageId.split(":").collect::<Vec<_>>();
 
     let arc = state.write().await.maxima_arc();

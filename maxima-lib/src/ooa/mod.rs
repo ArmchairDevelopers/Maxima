@@ -1,27 +1,30 @@
-use std::{
-    fs::create_dir_all,
-    io::{Read, Write},
-    path::PathBuf,
-};
-
+use aes::cipher::block_padding::UnpadError;
 use aes::cipher::{
     block_padding::Pkcs7, generic_array::GenericArray, BlockDecryptMut, BlockEncryptMut, KeyIvInit,
 };
 use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Utc};
 use log::{debug, warn};
+use std::string::FromUtf8Error;
+use std::{
+    fs::create_dir_all,
+    io::{Read, Write},
+    path::PathBuf,
+};
 use tokio::fs::{self, File};
 
 use base64::{engine::general_purpose, Engine};
 
-use lazy_static::lazy_static;
-use regex::Regex;
-use reqwest::{Client, StatusCode};
-use serde::{Deserialize, Serialize};
-
 use crate::core::{auth::hardware::HardwareInfo, endpoints::API_PROXY_NOVAFUSION_LICENSES};
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
+use lazy_static::lazy_static;
+use quick_xml::DeError;
+use regex::Regex;
+use reqwest::header::ToStrError;
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 pub const OOA_CRYPTO_KEY: [u8; 16] = [
     65, 50, 114, 45, 208, 130, 239, 176, 220, 100, 87, 197, 118, 104, 202, 9,
@@ -64,6 +67,23 @@ pub enum OOAState {
     SignatureEncoded,
     /// This game expects the license to have its signature decoded
     SignatureDecoded,
+}
+
+#[derive(Error, Debug)]
+pub enum LicenseError {
+    #[error(transparent)]
+    Request(#[from] reqwest::Error),
+    #[error(transparent)]
+    ToStr(#[from] ToStrError),
+    #[error(transparent)]
+    Unpad(#[from] UnpadError),
+    #[error(transparent)]
+    Utf8(#[from] FromUtf8Error),
+    #[error(transparent)]
+    DeError(#[from] DeError),
+
+    #[error("license request failed")]
+    Http(String),
 }
 
 pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
@@ -181,7 +201,7 @@ pub async fn request_and_save_license(
     let version = detect_ooa_version(game_path).await.unwrap_or(1);
     debug!("OOA version is {version}");
 
-    let hw_info = HardwareInfo::new(version)?;
+    let hw_info = HardwareInfo::new(version);
     let license = request_license(
         content_id,
         &hw_info.generate_hardware_hash(),
@@ -201,7 +221,7 @@ pub async fn request_license(
     auth: &LicenseAuth,
     request_token: Option<&str>,
     request_type: Option<&str>,
-) -> Result<License> {
+) -> Result<License, LicenseError> {
     let mut query = Vec::new();
     query.push(("contentId", content_id));
     query.push(("machineHash", machine_hash));
@@ -240,7 +260,7 @@ pub async fn request_license(
         .send()
         .await?;
     if res.status() != StatusCode::OK {
-        bail!("License request failed: {}", res.text().await?);
+        return Err(LicenseError::Http(res.text().await?));
     }
 
     let signature = res.headers().get("x-signature").unwrap().to_owned();
@@ -251,7 +271,7 @@ pub async fn request_license(
     Ok(license)
 }
 
-pub fn decrypt_license(data: &[u8]) -> Result<License> {
+pub fn decrypt_license(data: &[u8]) -> Result<License, LicenseError> {
     let key = GenericArray::from_slice(&OOA_CRYPTO_KEY);
     let iv = GenericArray::from_slice(&[0u8; 16]);
     let cipher = Aes128CbcDec::new(key, iv);

@@ -1,10 +1,10 @@
-use anyhow::Result;
 use log::{error, info};
 
 use crate::{
     core::auth::{context::AuthContext, nucleus_auth_exchange},
     lsx::{
         connection::LockedConnectionState,
+        request::LSXRequestError,
         types::{LSXAuthCode, LSXGetAuthCode, LSXResponseType},
     },
     make_lsx_handler_response,
@@ -13,7 +13,7 @@ use crate::{
 pub async fn handle_auth_code_request(
     state: LockedConnectionState,
     request: LSXGetAuthCode,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let client_id = request.attr_ClientId;
     info!("Retrieving authorization code for '{}'", client_id);
 

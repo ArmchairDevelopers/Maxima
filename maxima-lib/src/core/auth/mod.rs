@@ -83,7 +83,6 @@ pub enum TokenRefreshError {
         error: String,
         refresh_token: String,
     },
-
 }
 
 #[derive(Debug, Deserialize, Getters)]

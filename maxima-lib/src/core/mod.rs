@@ -43,14 +43,8 @@ use log::{error, info, warn};
 use strum_macros::IntoStaticStr;
 
 use std::sync::Arc;
+use thiserror::Error;
 use tokio::sync::Mutex;
-
-use crate::{
-    content::manager::ContentManager,
-    lsx::{self, types::LSXRequestType},
-    rtm::client::{BasicPresence, RtmClient},
-    util::native::maxima_dir,
-};
 
 use self::{
     auth::storage::{AuthStorage, LockedAuthStorage},
@@ -66,8 +60,32 @@ use self::{
         SERVICE_REQUEST_GETUSERPLAYER,
     },
 };
+use crate::core::auth::storage::TokenError;
+use crate::core::service_layer::ServiceLayerError;
+use crate::util::native::NativeError;
+use crate::{
+    content::manager::ContentManager,
+    lsx::{self, types::LSXRequestType},
+    rtm::client::{BasicPresence, RtmClient},
+    util::native::maxima_dir,
+};
 
 mod error;
+
+#[derive(Error, Debug)]
+pub enum CacheRetrievalError {
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error(transparent)]
+    ServiceLayer(#[from] ServiceLayerError),
+    #[error(transparent)]
+    Request(#[from] reqwest::Error),
+    #[error(transparent)]
+    IO(#[from] io::Error),
+
+    #[error("incapable of pulling {0} from cache")]
+    Incapable(String),
+}
 
 #[derive(Clone, IntoStaticStr)]
 pub enum MaximaEvent {
@@ -220,17 +238,17 @@ impl Maxima {
         Ok(())
     }
 
-    pub async fn access_token(&mut self) -> Result<String> {
+    pub async fn access_token(&mut self) -> Result<String, TokenError> {
         let mut auth_storage = self.auth_storage.lock().await;
         let access_token = auth_storage.access_token().await?;
         if access_token.is_none() {
-            bail!("You are not signed in");
+            return Err(TokenError::Absent);
         }
 
         Ok(access_token.unwrap())
     }
 
-    pub async fn local_user(&self) -> Result<ServiceUser> {
+    pub async fn local_user(&self) -> Result<ServiceUser, ServiceLayerError> {
         if let Some(user) = self.dummy_local_user.clone() {
             return Ok(user);
         }
@@ -253,7 +271,7 @@ impl Maxima {
         Ok(user)
     }
 
-    pub async fn friends(&self, page: u32) -> Result<Vec<ServicePlayer>> {
+    pub async fn friends(&self, page: u32) -> Result<Vec<ServicePlayer>, ServiceLayerError> {
         let cache_key = format!("friends_{}", page);
         if let Some(cached) = self.request_cache.get(&cache_key) {
             return Ok(cached);
@@ -267,7 +285,8 @@ impl Maxima {
                     .limit(100)
                     .offset(page)
                     .is_mutual_friends_enabled(false)
-                    .build()?,
+                    .build()
+                    .unwrap(),
             )
             .await?;
 
@@ -292,7 +311,7 @@ impl Maxima {
         events
     }
 
-    pub async fn player_by_id(&self, id: &str) -> Result<ServicePlayer> {
+    pub async fn player_by_id(&self, id: &str) -> Result<ServicePlayer, ServiceLayerError> {
         if let Some(user) = &self.dummy_local_user {
             return Ok(user.player().as_ref().unwrap().clone());
         }
@@ -308,25 +327,27 @@ impl Maxima {
                 SERVICE_REQUEST_GETBASICPLAYER,
                 ServiceGetBasicPlayerRequestBuilder::default()
                     .pd(id.to_string())
-                    .build()?,
+                    .build()
+                    .unwrap(),
             )
             .await?;
 
         let avatars = data.avatar();
-        if avatars.is_none() {
-            bail!("No avatars found");
-        }
 
         let avatars = avatars.as_ref().unwrap();
-        self.cache_avatar_image(&id, avatars.large()).await?;
-        self.cache_avatar_image(&id, avatars.medium()).await?;
-        self.cache_avatar_image(&id, avatars.small()).await?;
+        let _ = self.cache_avatar_image(&id, avatars.large()).await;
+        let _ = self.cache_avatar_image(&id, avatars.medium()).await;
+        let _ = self.cache_avatar_image(&id, avatars.small()).await;
 
         self.request_cache.insert(cache_key, data.clone());
         Ok(data)
     }
 
-    async fn cache_avatar_image(&self, id: &str, image: &ServiceImage) -> Result<()> {
+    async fn cache_avatar_image(
+        &self,
+        id: &str,
+        image: &ServiceImage,
+    ) -> Result<(), CacheRetrievalError> {
         let path = self.cached_avatar_path(
             id,
             image.width().unwrap_or(727),
@@ -346,7 +367,12 @@ impl Maxima {
         Ok(())
     }
 
-    pub async fn avatar_image(&self, id: &str, width: u16, height: u16) -> Result<PathBuf> {
+    pub async fn avatar_image(
+        &self,
+        id: &str,
+        width: u16,
+        height: u16,
+    ) -> Result<PathBuf, CacheRetrievalError> {
         let path = self.cached_avatar_path(id, width, height)?;
         if !path.exists() {
             self.player_by_id(id).await?;
@@ -357,13 +383,18 @@ impl Maxima {
         }
 
         if !path.exists() {
-            bail!("Failed to cache avatar images for {}", id);
+            return Err(CacheRetrievalError::Incapable(id.to_string()));
         }
 
         Ok(path)
     }
 
-    pub fn cached_avatar_path(&self, id: &str, width: u16, height: u16) -> Result<PathBuf> {
+    pub fn cached_avatar_path(
+        &self,
+        id: &str,
+        width: u16,
+        height: u16,
+    ) -> Result<PathBuf, NativeError> {
         let dir = maxima_dir()?.join("cache/avatars");
         create_dir_all(&dir)?;
 

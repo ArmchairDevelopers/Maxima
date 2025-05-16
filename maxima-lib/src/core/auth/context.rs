@@ -19,10 +19,15 @@ pub struct AuthContext<'a> {
 }
 
 impl AuthContext<'_> {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new() -> Result<Self, AuthError> {
         let verifier = Self::generate_code_verifier();
         let challenge = Self::generate_challenge(&verifier);
-        let signature = PCSign::new()?;
+        let signature = if let Ok(signature) = PCSign::new() {
+            signature
+        } else {
+            return Err(AuthError::PCSign);
+        };
+
         Ok(Self {
             code_verifier: verifier,
             code_challenge: challenge,

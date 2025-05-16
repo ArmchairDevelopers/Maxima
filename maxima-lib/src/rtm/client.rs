@@ -1,6 +1,6 @@
 use std::{io, sync::Arc, time::Duration};
 
-use anyhow::{anyhow, Result};
+use anyhow::anyhow;
 use core::future::Future;
 use derive_builder::Builder;
 use derive_getters::Getters;
@@ -82,7 +82,7 @@ pub struct RichPresence {
 }
 
 impl RichPresence {
-    pub fn from(presence: &PresenceV1) -> Result<Self> {
+    pub fn from(presence: &PresenceV1) -> Self {
         let basic = match presence.basic_presence_type() {
             BasicPresenceType::Offline => BasicPresence::Offline,
             BasicPresenceType::Dnd => BasicPresence::Dnd,
@@ -95,7 +95,7 @@ impl RichPresence {
         let custom_data: CustomRichPresenceData =
             serde_json::from_str(&rich.custom_rich_presence_data).unwrap_or_default();
 
-        Ok(Self {
+        Self {
             basic,
             status: rich.game,
             game: if !custom_data.game_product_id.is_empty() {
@@ -103,7 +103,7 @@ impl RichPresence {
             } else {
                 None
             },
-        })
+        }
     }
 }
 
@@ -171,15 +171,9 @@ impl RtmClient {
                 }
 
                 let rich = RichPresence::from(&presence);
-                if rich.is_err() {
-                    return;
-                }
 
                 let id = presence.player.as_ref().unwrap().player_id.to_owned();
-                presence_store
-                    .lock()
-                    .await
-                    .insert(id.to_owned(), rich.unwrap());
+                presence_store.lock().await.insert(id.to_owned(), rich);
 
                 debug!("Updated {}'s presence", id);
             }
@@ -189,7 +183,7 @@ impl RtmClient {
         }
     }
 
-    pub async fn login(&mut self) -> Result<()> {
+    pub async fn login(&mut self) -> anyhow::Result<()> {
         let token = self
             .auth
             .lock()

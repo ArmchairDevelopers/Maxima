@@ -6,7 +6,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::Result;
 use log::{error, warn};
 use prost::{
     bytes::{Buf, BufMut, BytesMut},

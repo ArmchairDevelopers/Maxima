@@ -1,3 +1,5 @@
+use crate::ooa::LicenseError;
+use crate::util::native::{maxima_dir, NativeError};
 use log::info;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -9,8 +11,6 @@ use std::{
 };
 use thiserror::Error;
 use tokio::sync::Mutex;
-
-use crate::util::native::{maxima_dir, NativeError};
 
 use super::{
     nucleus_connect_token_refresh, token_info::NucleusTokenInfo, TokenRefreshError, TokenResponse,
@@ -34,10 +34,13 @@ pub enum TokenError {
     Request(#[from] reqwest::Error),
     #[error(transparent)]
     Refresh(#[from] TokenRefreshError),
+
     #[error("token exchange failed: {0}")]
     Exchange(String),
     #[error("a refresh token was not provided")]
     NoRefresh,
+    #[error("an access token was not provided")]
+    Absent,
 }
 
 #[derive(Error, Debug)]
@@ -54,6 +57,9 @@ pub enum AuthError {
     Request(#[from] reqwest::Error),
     #[error("no token was provided")]
     NoToken,
+    //TODO: FIX
+    #[error("pc_sign failed")]
+    PCSign,
     #[error("invalid redirect or chain `{0:?}`")]
     InvalidRedirect(Option<String>),
 }
