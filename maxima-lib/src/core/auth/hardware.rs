@@ -46,7 +46,7 @@ pub struct HardwareInfo {
 
 impl HardwareInfo {
     #[cfg(windows)]
-    pub fn new(version: u32) -> anyhow::Result<Self> {
+    pub fn new(version: u32) -> Self {
         use std::collections::HashMap;
 
         use log::warn;
@@ -79,7 +79,7 @@ impl HardwareInfo {
                 "WMI call failed, using dummy hardware info. Please report this! {:?}",
                 wmi_data.err().unwrap()
             );
-            return Ok(Self::default());
+            return Self::default();
         }
 
         let (os_data, bios_data, board_data, gpu_data, disk_data) = *wmi_data.unwrap();
@@ -124,7 +124,7 @@ impl HardwareInfo {
         let cpu_details = Self::get_cpu_details();
         let hostname = gethostname().to_string_lossy().to_string();
 
-        Ok(Self {
+        Self {
             version,
             bios_manufacturer: bios_manufacturer.to_owned(),
             bios_sn: bios_sn.to_owned(),
@@ -138,7 +138,7 @@ impl HardwareInfo {
             mac,
             cpu_details,
             hostname,
-        })
+        }
     }
 
     #[cfg(target_os = "linux")]
