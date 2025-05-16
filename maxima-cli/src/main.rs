@@ -209,7 +209,7 @@ pub async fn login_flow(login_override: Option<String>) -> Result<TokenResponse>
         bail!("Login failed: {}", token_res.err().unwrap().to_string());
     }
 
-    token_res
+    Ok(token_res?)
 }
 
 async fn startup() -> Result<()> {
