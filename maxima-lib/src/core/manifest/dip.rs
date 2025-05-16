@@ -218,6 +218,7 @@ impl DiPManifest {
     #[cfg(windows)]
     pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError> {
         use tokio::process::Command;
+        use crate::util::native::NativeError;
 
         let args = self.collect_touchup_args(install_path);
         let path = install_path.join(&self.touchup.path());
