@@ -32,10 +32,10 @@ pub enum TokenError {
     IO(#[from] std::io::Error),
     #[error(transparent)]
     Request(#[from] reqwest::Error),
-    #[error("token exchange failed: {0}")]
-    Exchange(String),
     #[error(transparent)]
     Refresh(#[from] TokenRefreshError),
+    #[error("token exchange failed: {0}")]
+    Exchange(String),
     #[error("a refresh token was not provided")]
     NoRefresh,
 }
@@ -48,12 +48,12 @@ pub enum AuthError {
     IO(#[from] std::io::Error),
     #[error(transparent)]
     Native(#[from] NativeError),
-    #[error("no token was provided")]
-    NoToken,
     #[error(transparent)]
     UrlParse(#[from] url::ParseError),
     #[error(transparent)]
     Request(#[from] reqwest::Error),
+    #[error("no token was provided")]
+    NoToken,
     #[error("invalid redirect or chain `{0:?}`")]
     InvalidRedirect(Option<String>),
 }

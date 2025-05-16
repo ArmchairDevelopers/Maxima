@@ -76,13 +76,14 @@ pub async fn nucleus_auth_exchange<'a>(
 pub enum TokenRefreshError {
     #[error(transparent)]
     Request(#[from] reqwest::Error),
+    #[error(transparent)]
+    Deserialization(#[from] serde_json::Error),
     #[error("token `{refresh_token:?}` could not be refreshed: {error:?}")]
     API {
         error: String,
         refresh_token: String,
     },
-    #[error(transparent)]
-    Deserialization(#[from] serde_json::Error),
+
 }
 
 #[derive(Debug, Deserialize, Getters)]

@@ -26,10 +26,10 @@ use winapi::{
 
 #[derive(Error, Debug)]
 pub enum NativeError {
+    #[error(transparent)]
+    IO(#[from] std::io::Error),
     #[error("missing `{0}` environment variable")]
     MissingEnvironmentVariable(String),
-    #[error("I/O error")]
-    IO(#[from] std::io::Error),
 }
 
 #[cfg(windows)]

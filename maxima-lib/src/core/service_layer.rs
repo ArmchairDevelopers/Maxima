@@ -26,20 +26,18 @@ const SMALL_AVATAR_PATH: &str =
 
 #[derive(Error, Debug)]
 pub enum ServiceLayerError {
-    #[error("builder error")]
-    Builder,
-    #[error("request failed: {0}")]
+    #[error(transparent)]
     RequestFailure(#[from] reqwest::Error),
-    #[error("HTTP {status_code:?}: `{message:?}`")]
+    #[error(transparent)]
+    AuthToken(#[from] TokenError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("HTTP {status_code:?}: `{message}`")]
     Http {
         status_code: StatusCode,
         message: String,
     },
-    #[error("auth token error")]
-    AuthToken(#[from] TokenError),
-    #[error("JSON deserialization error")]
-    Json(#[from] serde_json::Error),
-    #[error("GraphQL error in operation `{operation:?}: {error:?}")]
+    #[error("GraphQL error in operation `{operation}`: `{error:?}`")]
     GraphQL {
         operation: String,
         error: Option<String>,
