@@ -1,12 +1,10 @@
-use anyhow::Result;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
+use crate::core::{
+    auth::storage::AuthError, clients::JUNO_PC_CLIENT_ID, endpoints::API_NUCLEUS_AUTH,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::random;
 use ring::hmac::HMAC_SHA256;
 use sha2_const::Sha256;
-
-use crate::core::clients::JUNO_PC_CLIENT_ID;
-use crate::core::endpoints::API_NUCLEUS_AUTH;
 
 use super::pc_sign::PCSign;
 
@@ -89,7 +87,11 @@ impl AuthContext<'_> {
         self.access_token = Some(token.to_owned())
     }
 
-    pub fn nucleus_auth_url(&self, client_id: &str, response_type: &str) -> Result<String> {
+    pub fn nucleus_auth_url(
+        &self,
+        client_id: &str,
+        response_type: &str,
+    ) -> Result<String, AuthError> {
         let signature = self.generate_pc_sign();
         let nonce = random::<i32>().to_string();
 

@@ -1,6 +1,9 @@
-use std::path::{Path, PathBuf};
-
-use anyhow::{bail, Result};
+use std::{
+    env,
+    fs::create_dir_all,
+    path::{Path, PathBuf},
+};
+use thiserror::Error;
 
 #[cfg(windows)]
 use std::{
@@ -20,6 +23,14 @@ use winapi::{
         },
     },
 };
+
+#[derive(Error, Debug)]
+pub enum NativeError {
+    #[error("missing `{0}` environment variable")]
+    MissingEnvironmentVariable(String),
+    #[error("I/O error")]
+    IO(#[from] std::io::Error),
+}
 
 #[cfg(windows)]
 unsafe extern "system" fn enum_windows_proc(
@@ -41,7 +52,7 @@ unsafe extern "system" fn enum_windows_proc(
     winapi::shared::minwindef::TRUE
 }
 #[cfg(windows)]
-pub fn get_hwnd() -> Result<HWND> {
+pub fn get_hwnd() -> anyhow::Result<HWND> {
     unsafe {
         EnumWindows(Some(enum_windows_proc), 0);
 
@@ -61,7 +72,7 @@ pub fn get_hwnd() -> Result<HWND> {
 }
 
 #[cfg(windows)]
-pub fn take_foreground_focus() -> Result<()> {
+pub fn take_foreground_focus() -> anyhow::Result<()> {
     unsafe {
         EnumWindows(Some(enum_windows_proc), 0);
     }
@@ -70,7 +81,7 @@ pub fn take_foreground_focus() -> Result<()> {
 }
 
 #[cfg(unix)]
-pub fn take_foreground_focus() -> Result<()> {
+pub fn take_foreground_focus() -> anyhow::Result<()> {
     // TODO
     Ok(())
 }
@@ -118,13 +129,12 @@ pub fn module_path() -> PathBuf {
 
 #[cfg(target_os = "macos")]
 pub fn module_path() -> PathBuf {
-    std::env::current_exe().unwrap()
+    env::current_exe().unwrap()
 }
 
 #[cfg(not(unix))]
-pub fn maxima_dir() -> Result<PathBuf> {
+pub fn maxima_dir() -> Result<PathBuf, NativeError> {
     use directories::ProjectDirs;
-    use std::fs::create_dir_all;
 
     let dirs = ProjectDirs::from("com", "ArmchairDevelopers", "Maxima");
     let path = dirs.unwrap().data_dir().to_path_buf();
@@ -133,15 +143,13 @@ pub fn maxima_dir() -> Result<PathBuf> {
 }
 
 #[cfg(unix)]
-pub fn maxima_dir() -> Result<PathBuf> {
-    use std::{env, fs::create_dir_all};
-
+pub fn maxima_dir() -> Result<PathBuf, NativeError> {
     let home = if let Ok(home) = env::var("XDG_DATA_HOME") {
         home
     } else if let Ok(home) = env::var("HOME") {
         format!("{}/.local/share", home)
     } else {
-        bail!("You don't have a HOME environment variable set");
+        return Err(NativeError::MissingEnvironmentVariable("HOME".to_string()));
     };
 
     let path = PathBuf::from(format!("{}/maxima", home));

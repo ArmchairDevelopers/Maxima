@@ -1,20 +1,20 @@
 #![allow(non_snake_case)]
 
-use anyhow::{bail, Result};
-
 use log::debug;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2_const::Sha256;
+use thiserror::Error;
 
 use derive_builder::Builder;
 use derive_getters::Getters;
 
-use crate::core::endpoints::API_CONTENTFUL_PROXY;
-
 use super::{
-    auth::storage::LockedAuthStorage, endpoints::API_SERVICE_AGGREGATION_LAYER, locale::Locale,
+    auth::storage::{LockedAuthStorage, TokenError},
+    endpoints::API_CONTENTFUL_PROXY,
+    endpoints::API_SERVICE_AGGREGATION_LAYER,
+    locale::Locale,
 };
 
 const LARGE_AVATAR_PATH: &str =
@@ -23,6 +23,28 @@ const MEDIUM_AVATAR_PATH: &str =
     "https://eaavatarservice.akamaized.net/production/avatar/prod/1/599/208x208.JPEG";
 const SMALL_AVATAR_PATH: &str =
     "https://eaavatarservice.akamaized.net/production/avatar/prod/1/599/40x40.JPEG";
+
+#[derive(Error, Debug)]
+pub enum ServiceLayerError {
+    #[error("builder error")]
+    Builder,
+    #[error("request failed: {0}")]
+    RequestFailure(#[from] reqwest::Error),
+    #[error("HTTP {status_code:?}: `{message:?}`")]
+    Http {
+        status_code: StatusCode,
+        message: String,
+    },
+    #[error("auth token error")]
+    AuthToken(#[from] TokenError),
+    #[error("JSON deserialization error")]
+    Json(#[from] serde_json::Error),
+    #[error("GraphQL error in operation `{operation:?}: {error:?}")]
+    GraphQL {
+        operation: String,
+        error: Option<String>,
+    },
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,7 +134,7 @@ impl ServiceLayerClient {
         &self,
         operation: &ServiceLayerGraphQLRequest,
         variables: T,
-    ) -> Result<R>
+    ) -> Result<R, ServiceLayerError>
     where
         T: Serialize,
         R: for<'a> Deserialize<'a>,
@@ -132,7 +154,7 @@ impl ServiceLayerClient {
         operation: &ServiceLayerGraphQLRequest,
         variables: T,
         full_query: bool,
-    ) -> Result<R>
+    ) -> Result<R, ServiceLayerError>
     where
         T: Serialize,
         R: for<'a> Deserialize<'a>,
@@ -184,7 +206,10 @@ impl ServiceLayerClient {
         let status = res.status();
         let text = res.text().await?;
         if status != StatusCode::OK {
-            bail!("Service request '{}' failed: {}", operation.operation, text);
+            return Err(ServiceLayerError::Http {
+                status_code: status,
+                message: text,
+            });
         }
 
         debug!(
@@ -199,14 +224,20 @@ impl ServiceLayerClient {
             let error = if let Value::Object(o) = &errors[0] {
                 o
             } else {
-                bail!("Service request '{}' failed", operation.operation);
+                return Err(ServiceLayerError::GraphQL {
+                    operation: operation.operation.to_string(),
+                    error: None,
+                });
             };
 
-            bail!(
-                "Service request '{}' failed: {}",
-                operation.operation,
-                error.get("message").unwrap().as_str().unwrap()
-            );
+            return Err(ServiceLayerError::GraphQL {
+                operation: operation.operation.to_string(),
+                error: if let Some(error) = error.get("message") {
+                    Some(error.to_string())
+                } else {
+                    None
+                },
+            });
         }
 
         let data = result
