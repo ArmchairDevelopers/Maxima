@@ -19,9 +19,9 @@ use crate::{
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
 
-use serde::{Deserialize, Serialize};
-
 use super::{library::OwnedOffer, Maxima};
+use crate::util::native::NativeError;
+use serde::{Deserialize, Serialize};
 
 pub enum StartupStage {
     Launch,
@@ -300,7 +300,7 @@ pub async fn start_game(
 }
 
 #[cfg(unix)]
-pub async fn mx_linux_setup() -> Result<()> {
+pub async fn mx_linux_setup() -> Result<(), NativeError> {
     use crate::unix::wine::{
         check_runtime_validity, check_wine_validity, get_lutris_runtimes, install_runtime,
         install_wine, setup_wine_registry,

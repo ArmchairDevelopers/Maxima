@@ -4,6 +4,7 @@ use hex::ToHex;
 use regex::Regex;
 use ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
 use std::arch::x86_64::CpuidResult;
+use thiserror::Error;
 
 #[derive(Debug)]
 pub struct CpuDetails {
@@ -43,6 +44,9 @@ pub struct HardwareInfo {
     pub cpu_details: CpuDetails,
     pub hostname: String,
 }
+
+#[derive(Error, Debug)]
+pub enum HardwareHashError {}
 
 impl HardwareInfo {
     #[cfg(windows)]
@@ -375,7 +379,7 @@ impl HardwareInfo {
         }
     }
 
-    pub fn generate_mid(&self) -> anyhow::Result<String> {
+    pub fn generate_mid(&self) -> Result<String, HardwareHashError> {
         let mut buffer = String::new();
         buffer += &self.board_manufacturer;
         buffer += &self.board_sn;

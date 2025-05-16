@@ -1,3 +1,7 @@
+use super::{
+    nucleus_connect_token_refresh, token_info::NucleusTokenInfo, TokenRefreshError, TokenResponse,
+};
+use crate::core::auth::hardware::HardwareHashError;
 use crate::ooa::LicenseError;
 use crate::util::native::{maxima_dir, NativeError};
 use log::info;
@@ -12,10 +16,6 @@ use std::{
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-use super::{
-    nucleus_connect_token_refresh, token_info::NucleusTokenInfo, TokenRefreshError, TokenResponse,
-};
-
 const FILE: &str = "auth.toml";
 
 #[derive(Error, Debug)]
@@ -29,7 +29,7 @@ pub enum TokenError {
     #[error(transparent)]
     JsonSerialization(#[from] serde_json::Error),
     #[error(transparent)]
-    IO(#[from] std::io::Error),
+    Io(#[from] std::io::Error),
     #[error(transparent)]
     Request(#[from] reqwest::Error),
     #[error(transparent)]
@@ -48,18 +48,18 @@ pub enum AuthError {
     #[error(transparent)]
     Token(#[from] TokenError),
     #[error(transparent)]
-    IO(#[from] std::io::Error),
+    Io(#[from] std::io::Error),
     #[error(transparent)]
     Native(#[from] NativeError),
     #[error(transparent)]
     UrlParse(#[from] url::ParseError),
     #[error(transparent)]
     Request(#[from] reqwest::Error),
+    #[error(transparent)]
+    PCSign(#[from] HardwareHashError),
+
     #[error("no token was provided")]
     NoToken,
-    //TODO: FIX
-    #[error("pc_sign failed")]
-    PCSign,
     #[error("invalid redirect or chain `{0:?}`")]
     InvalidRedirect(Option<String>),
 }

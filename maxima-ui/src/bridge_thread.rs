@@ -22,7 +22,7 @@ use crate::{
 use maxima::{
     content::manager::{ContentManager, QueuedGameBuilder},
     core::{
-        manifest::{self, MANIFEST_RELATIVE_PATH},
+        manifest::{self, ManifestError, MANIFEST_RELATIVE_PATH},
         service_layer::ServicePlayer,
         LockedMaxima, Maxima, MaximaOptionsBuilder,
     },
@@ -48,7 +48,7 @@ pub struct InteractThreadGameDetailsResponse {
 }
 
 pub struct InteractThreadLocateGameFailure {
-    pub reason: anyhow::Error,
+    pub reason: ManifestError,
     pub xml_path: String,
 }
 
@@ -397,36 +397,13 @@ impl BridgeThread {
                     }
                     let path = PathBuf::from(path);
                     let manifest = manifest::read(path.join(MANIFEST_RELATIVE_PATH)).await;
-                    if let std::result::Result::Ok(manifest) = manifest {
+                    if let Result::Ok(manifest) = manifest {
                         let guh = manifest.run_touchup(&path).await;
-                        if guh.is_err() {
-                            backend_responder
-                                .send(MaximaLibResponse::LocateGameResponse(
-                                    InteractThreadLocateGameResponse::Error(
-                                        InteractThreadLocateGameFailure {
-                                            reason: guh.unwrap_err(),
-                                            xml_path: path
-                                                .join(MANIFEST_RELATIVE_PATH)
-                                                .to_str()
-                                                .unwrap()
-                                                .to_string(),
-                                        },
-                                    ),
-                                ))
-                                .unwrap();
-                        } else {
-                            backend_responder
-                                .send(MaximaLibResponse::LocateGameResponse(
-                                    InteractThreadLocateGameResponse::Success,
-                                ))
-                                .unwrap();
-                        }
-                    } else {
-                        backend_responder
-                            .send(MaximaLibResponse::LocateGameResponse(
+                        if let Err(err) = guh {
+                            let _ = backend_responder.send(MaximaLibResponse::LocateGameResponse(
                                 InteractThreadLocateGameResponse::Error(
                                     InteractThreadLocateGameFailure {
-                                        reason: manifest.unwrap_err(),
+                                        reason: err,
                                         xml_path: path
                                             .join(MANIFEST_RELATIVE_PATH)
                                             .to_str()
@@ -434,8 +411,25 @@ impl BridgeThread {
                                             .to_string(),
                                     },
                                 ),
-                            ))
-                            .unwrap();
+                            ));
+                        } else {
+                            let _ = backend_responder.send(MaximaLibResponse::LocateGameResponse(
+                                InteractThreadLocateGameResponse::Success,
+                            ));
+                        }
+                    } else {
+                        let _ = backend_responder.send(MaximaLibResponse::LocateGameResponse(
+                            InteractThreadLocateGameResponse::Error(
+                                InteractThreadLocateGameFailure {
+                                    reason: manifest.unwrap_err(),
+                                    xml_path: path
+                                        .join(MANIFEST_RELATIVE_PATH)
+                                        .to_str()
+                                        .unwrap()
+                                        .to_string(),
+                                },
+                            ),
+                        ));
                     }
                     info!("finished locating");
                     ctx.request_repaint();

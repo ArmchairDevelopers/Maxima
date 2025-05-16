@@ -25,11 +25,61 @@ use winapi::{
 };
 
 #[derive(Error, Debug)]
+pub enum DownloadError {
+    #[error(transparent)]
+    Request(#[from] reqwest::Error),
+    #[error(transparent)]
+    Request1(#[from] ureq::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Serialization(#[from] serde_json::Error),
+
+    #[error("failed to download: `{0}`")]
+    Http(String),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Error, Debug)]
+pub enum WineError {
+    #[error(transparent)]
+    Request(#[from] reqwest::Error),
+    #[error(transparent)]
+    Download(#[from] DownloadError),
+
+    #[error("failed to run wine command: {output} ({exit:?})")]
+    Command {
+        output: String,
+        exit: std::process::ExitStatus,
+    },
+    #[error("runtime `{0}` is not implemented")]
+    UnimplementedRuntime(String),
+    #[error("couldn't find suitable wine release")]
+    Fetch,
+}
+
+#[derive(Error, Debug)]
 pub enum NativeError {
     #[error(transparent)]
-    IO(#[from] std::io::Error),
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Download(#[from] DownloadError),
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    Wine(#[from] WineError),
+    #[error(transparent)]
+    TomlSer(#[from] toml::ser::Error),
+    #[error(transparent)]
+    StripPrefix(#[from] std::path::StripPrefixError),
+
     #[error("missing `{0}` environment variable")]
     MissingEnvironmentVariable(String),
+    #[cfg(target_os = "windows")]
+    #[error("could not find window")]
+    CantFindWindow,
+    #[cfg(target_os = "windows")]
+    #[error("could not run command. exit code `{0}`")]
+    Command(i32),
 }
 
 #[cfg(windows)]
@@ -52,7 +102,7 @@ unsafe extern "system" fn enum_windows_proc(
     winapi::shared::minwindef::TRUE
 }
 #[cfg(windows)]
-pub fn get_hwnd() -> anyhow::Result<HWND> {
+pub fn get_hwnd() -> Result<HWND, NativeError> {
     unsafe {
         EnumWindows(Some(enum_windows_proc), 0);
 
@@ -64,7 +114,7 @@ pub fn get_hwnd() -> anyhow::Result<HWND> {
 
         hwnd = GetConsoleWindow();
         if hwnd.is_null() {
-            bail!("Failed to find native window");
+            return Err(NativeError::CantFindWindow);
         }
 
         Ok(hwnd)

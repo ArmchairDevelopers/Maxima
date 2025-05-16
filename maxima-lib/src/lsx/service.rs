@@ -1,15 +1,18 @@
-use std::time::Duration;
-use std::{io::ErrorKind, net::TcpListener};
-
-use anyhow::Result;
+use std::{io::ErrorKind, net::TcpListener, time::Duration};
 
 use log::{info, warn};
 use tokio::time::sleep;
 
-use crate::core::LockedMaxima;
-use crate::lsx::connection::Connection;
+use crate::{core::LockedMaxima, lsx::connection::Connection};
+use thiserror::Error;
 
-pub async fn start_server(port: u16, maxima: LockedMaxima) -> Result<()> {
+#[derive(Error, Debug)]
+pub enum LSXServerError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub async fn start_server(port: u16, maxima: LockedMaxima) -> Result<(), LSXServerError> {
     let addr = "127.0.0.1:".to_string() + port.to_string().as_str();
 
     let listener = TcpListener::bind(&addr)?;

@@ -25,7 +25,7 @@ use xz2::read::XzDecoder;
 
 use crate::util::{
     github::{fetch_github_release, fetch_github_releases, github_download_asset, GithubRelease},
-    native::maxima_dir,
+    native::{maxima_dir, DownloadError, NativeError, WineError},
 };
 
 lazy_static! {
@@ -71,27 +71,27 @@ struct Versions {
 }
 
 /// Returns internal prtoton pfx path
-pub fn wine_prefix_dir() -> Result<PathBuf> {
+pub fn wine_prefix_dir() -> Result<PathBuf, NativeError> {
     Ok(maxima_dir()?.join("wine/prefix"))
 }
 
-pub fn proton_dir() -> Result<PathBuf> {
+pub fn proton_dir() -> Result<PathBuf, NativeError> {
     Ok(maxima_dir()?.join("wine/proton"))
 }
 
-pub fn wine_dir() -> Result<PathBuf> {
+pub fn wine_dir() -> Result<PathBuf, NativeError> {
     Ok(maxima_dir()?.join("wine"))
 }
 
-pub fn eac_dir() -> Result<PathBuf> {
+pub fn eac_dir() -> Result<PathBuf, NativeError> {
     Ok(maxima_dir()?.join("wine/eac_runtime"))
 }
 
-pub fn umu_bin() -> Result<PathBuf> {
+pub fn umu_bin() -> Result<PathBuf, NativeError> {
     Ok(maxima_dir()?.join("wine/umu/umu-run"))
 }
 
-fn versions() -> Result<Versions> {
+fn versions() -> Result<Versions, NativeError> {
     let file = maxima_dir()?.join(VERSION_FILE);
     if !file.exists() {
         return Ok(Versions::default());
@@ -101,13 +101,13 @@ fn versions() -> Result<Versions> {
     Ok(toml::from_str(&data).unwrap_or_default())
 }
 
-fn set_versions(versions: Versions) -> Result<()> {
+fn set_versions(versions: Versions) -> Result<(), NativeError> {
     let file = maxima_dir()?.join(VERSION_FILE);
     std::fs::write(file, toml::to_string(&versions)?)?;
     Ok(())
 }
 
-pub(crate) async fn check_wine_validity() -> Result<bool> {
+pub(crate) async fn check_wine_validity() -> Result<bool, NativeError> {
     if !proton_dir()?.exists() {
         return Ok(false);
     }
@@ -121,29 +121,35 @@ pub(crate) async fn check_wine_validity() -> Result<bool> {
             return Ok(true);
         }
 
-        bail!("Failed to check wine release: {}", release.err().unwrap());
+        return Err(NativeError::Wine(release.err().unwrap()));
     }
 
-    Ok(version == release.unwrap().tag_name)
+    Ok(version == release?.tag_name)
 }
 
-pub(crate) async fn get_lutris_runtimes() -> Result<Vec<LutrisRuntime>> {
+pub(crate) async fn get_lutris_runtimes() -> Result<Vec<LutrisRuntime>, WineError> {
     let client = reqwest::Client::builder()
         .user_agent("ArmchairDevelopers/Maxima")
-        .build()
-        .unwrap();
+        .build()?;
     let res = client.get("https://lutris.net/api/runtimes").send().await?;
     let res = res.error_for_status()?;
     let data = res.json().await?;
     Ok(data)
 }
 
-pub(crate) async fn check_runtime_validity(key: &str, runtimes: &[LutrisRuntime]) -> Result<bool> {
+pub(crate) async fn check_runtime_validity(
+    key: &str,
+    runtimes: &[LutrisRuntime],
+) -> Result<bool, NativeError> {
     let versions = versions()?;
     let version = match key {
         "umu" => &versions.umu,
         "eac_runtime" => &versions.eac_runtime,
-        _ => bail!("Runtime {key} is not implemented"),
+        _ => {
+            return Err(NativeError::Wine(WineError::UnimplementedRuntime(
+                key.to_string(),
+            )))
+        }
     };
     let path = wine_dir()?.join(key);
     if !path.exists() {
@@ -154,7 +160,10 @@ pub(crate) async fn check_runtime_validity(key: &str, runtimes: &[LutrisRuntime]
     Ok(runtime_version.is_some_and(|r| &r.created_at == version))
 }
 
-pub(crate) async fn install_runtime(key: &str, runtimes: &[LutrisRuntime]) -> Result<()> {
+pub(crate) async fn install_runtime(
+    key: &str,
+    runtimes: &[LutrisRuntime],
+) -> Result<(), NativeError> {
     info!("Downloading {key}");
     let runtime = runtimes.iter().find(|r| r.name == key).unwrap();
     let mut versions = versions()?;
@@ -162,15 +171,24 @@ pub(crate) async fn install_runtime(key: &str, runtimes: &[LutrisRuntime]) -> Re
     let runtime_ver = match key {
         "umu" => &mut versions.umu,
         "eac_runtime" => &mut versions.eac_runtime,
-        _ => bail!("Runtime {key} is not implemented"),
+        _ => {
+            return Err(NativeError::Wine(WineError::UnimplementedRuntime(
+                key.to_string(),
+            )))
+        }
     };
 
     let res = ureq::get(&runtime.url)
         .set("User-Agent", "ArmchairDevelopers/Maxima")
-        .call()?;
+        .call();
+
+    if let Err(err) = res {
+        return Err(NativeError::Download(DownloadError::Request1(err)));
+    }
+    let res = res.unwrap();
 
     if res.status() != StatusCode::OK {
-        bail!("Failed to download {key} runtime");
+        return Err(NativeError::Download(DownloadError::Http(key.to_string())));
     }
 
     let mut body: Vec<u8> = vec![];
@@ -196,7 +214,7 @@ pub(crate) async fn install_runtime(key: &str, runtimes: &[LutrisRuntime]) -> Re
     set_versions(versions)
 }
 
-fn get_wine_release() -> Result<GithubRelease> {
+fn get_wine_release() -> Result<GithubRelease, WineError> {
     let releases = fetch_github_releases("GloriousEggroll", "proton-ge-custom")?;
 
     let mut release = None;
@@ -210,7 +228,7 @@ fn get_wine_release() -> Result<GithubRelease> {
     }
 
     if release.is_none() {
-        bail!("Couldn't find suitable wine release");
+        return Err(WineError::Fetch);
     }
 
     Ok(release.unwrap())
@@ -222,7 +240,7 @@ pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     cwd: Option<PathBuf>,
     want_output: bool,
     command_type: CommandType,
-) -> Result<String> {
+) -> Result<String, NativeError> {
     let proton_path = proton_dir()?;
     let proton_prefix_path = wine_prefix_dir()?;
     let eac_path = eac_dir()?;
@@ -266,39 +284,33 @@ pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     if want_output {
         let output = child
             .stdout(Stdio::piped())
-            .spawn()
-            .context("Failed to run wine command")?
+            .spawn()?
             .wait_with_output()
             .await?;
         output_str = String::from_utf8_lossy(&output.stdout).to_string();
         status = output.status;
     } else {
-        status = child
-            .spawn()
-            .context("Failed to run wine command")?
-            .wait()
-            .await?;
+        status = child.spawn()?.wait().await?;
     };
 
     if !status.success() {
-        bail!(
-            "Failed to run wine command: {} ({:?})",
-            output_str,
-            status.code()
-        );
+        return Err(NativeError::Wine(WineError::Command {
+            output: output_str,
+            exit: status,
+        }));
     }
 
     Ok(output_str.to_string())
 }
 
-pub(crate) async fn install_wine() -> Result<()> {
+pub(crate) async fn install_wine() -> Result<(), NativeError> {
     let release = get_wine_release()?;
     let asset = release
         .assets
         .iter()
         .find(|x| PROTON_PATTERN.captures(&x.name).is_some());
     if asset.is_none() {
-        bail!("Failed to find proton asset! the name pattern might be outdated, please make an issue at https://github.com/ArmchairDevelopers/Maxima/issues.");
+        return Err(NativeError::Wine(WineError::Fetch));
     }
 
     let asset = asset.unwrap();
@@ -315,7 +327,7 @@ pub(crate) async fn install_wine() -> Result<()> {
     set_versions(versions)?;
 
     if let Err(err) = remove_file(&path) {
-        log::warn!("Failed to delete {:?} - {:?}", path, err);
+        warn!("Failed to delete {:?} - {:?}", path, err);
     }
 
     let _ = run_wine_command("", None::<[&str; 0]>, None, false, CommandType::Run).await;
@@ -323,7 +335,7 @@ pub(crate) async fn install_wine() -> Result<()> {
     Ok(())
 }
 
-fn extract_wine(archive_path: &PathBuf) -> Result<()> {
+fn extract_wine(archive_path: &PathBuf) -> Result<(), NativeError> {
     info!("Extracting proton...");
 
     let dir = proton_dir()?;
@@ -339,7 +351,10 @@ fn extract_wine(archive_path: &PathBuf) -> Result<()> {
     extract_archive(dir, archive)
 }
 
-fn extract_archive<R: Read + Sized>(dir: PathBuf, mut archive: Archive<R>) -> Result<()> {
+fn extract_archive<R: Read + Sized>(
+    dir: PathBuf,
+    mut archive: Archive<R>,
+) -> Result<(), NativeError> {
     for entry in archive.entries()? {
         let mut entry = entry?;
         let entry_path = entry.path()?;
@@ -356,7 +371,7 @@ fn extract_archive<R: Read + Sized>(dir: PathBuf, mut archive: Archive<R>) -> Re
     Ok(())
 }
 
-pub async fn setup_wine_registry() -> Result<()> {
+pub async fn setup_wine_registry() -> Result<(), NativeError> {
     run_wine_command(
         "reg",
         Some(vec![

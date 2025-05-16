@@ -81,7 +81,7 @@ pub enum CacheRetrievalError {
     #[error(transparent)]
     Request(#[from] reqwest::Error),
     #[error(transparent)]
-    IO(#[from] io::Error),
+    Io(#[from] io::Error),
 
     #[error("incapable of pulling {0} from cache")]
     Incapable(String),

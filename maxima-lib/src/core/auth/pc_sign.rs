@@ -1,7 +1,7 @@
 use chrono::Utc;
 use serde::Serialize;
 
-use super::hardware::HardwareInfo;
+use super::hardware::{HardwareHashError, HardwareInfo};
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,7 +33,7 @@ pub struct PCSign<'a> {
 }
 
 impl PCSign<'_> {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new() -> Result<Self, HardwareHashError> {
         let hw_info = HardwareInfo::new(1);
 
         let timestamp = Utc::now();

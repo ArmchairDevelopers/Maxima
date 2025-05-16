@@ -22,11 +22,7 @@ impl AuthContext<'_> {
     pub fn new() -> Result<Self, AuthError> {
         let verifier = Self::generate_code_verifier();
         let challenge = Self::generate_challenge(&verifier);
-        let signature = if let Ok(signature) = PCSign::new() {
-            signature
-        } else {
-            return Err(AuthError::PCSign);
-        };
+        let signature = PCSign::new()?;
 
         Ok(Self {
             code_verifier: verifier,

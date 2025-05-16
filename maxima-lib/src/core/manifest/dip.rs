@@ -2,11 +2,9 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Context, Result};
+use crate::{core::manifest::ManifestError, util::native::platform_path};
 use derive_getters::Getters;
 use serde::Deserialize;
-
-use crate::util::native::platform_path;
 
 macro_rules! dip_type {
     (
@@ -176,13 +174,11 @@ fn bytes_to_string(bytes: Vec<u8>) -> Option<String> {
 }
 
 impl DiPManifest {
-    pub async fn read(path: &PathBuf) -> Result<Self> {
-        let bytes = tokio::fs::read(path)
-            .await
-            .context("Failed to read DiP manifest file")?;
+    pub async fn read(path: &PathBuf) -> Result<Self, ManifestError> {
+        let bytes = tokio::fs::read(path).await?;
         let string = bytes_to_string(bytes);
         if string.is_none() {
-            bail!("Failed to decode DiPManifest file. Weird encoding?");
+            return Err(ManifestError::Decode);
         }
 
         Ok(quick_xml::de::from_str(&string.unwrap())?)
@@ -198,7 +194,7 @@ impl DiPManifest {
     }
 
     #[cfg(unix)]
-    pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<()> {
+    pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError> {
         use crate::{
             core::launch::mx_linux_setup,
             unix::{
@@ -220,7 +216,7 @@ impl DiPManifest {
     }
 
     #[cfg(windows)]
-    pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<()> {
+    pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError> {
         use tokio::process::Command;
 
         let args = self.collect_touchup_args(install_path);
@@ -231,7 +227,7 @@ impl DiPManifest {
 
         let status = child.spawn()?.wait().await?;
         if !status.success() {
-            bail!("Failed to run touchup: {}", status.code().unwrap());
+            return Err(ManifestError::Native(NativeError::Command(status.code().unwrap())));
         }
 
         Ok(())

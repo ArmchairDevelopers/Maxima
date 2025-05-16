@@ -30,7 +30,7 @@ pub enum LSXRequestError {
     #[error(transparent)]
     Native(#[from] NativeError),
     #[error(transparent)]
-    IO(#[from] std::io::Error),
+    Io(#[from] std::io::Error),
     #[error(transparent)]
     ParseInt(#[from] ParseIntError),
     #[error(transparent)]

@@ -1,6 +1,5 @@
 #![allow(non_snake_case)]
 
-use anyhow::{bail, Result};
 use reqwest::{Client, StatusCode};
 
 use super::endpoints::API_ECOMMERCE;
@@ -49,14 +48,14 @@ pub async fn request_offer_data(
     access_token: &str,
     offer: &str,
     locale: &str,
-) -> Result<CommerceOffer> {
+) -> Result<CommerceOffer, ECommerceError> {
     let res = Client::new()
         .get(&format!("{}/public/{}/{}", API_ECOMMERCE, offer, locale))
         .header("AuthToken", access_token)
         .send()
         .await?;
     if res.status() != StatusCode::OK {
-        bail!("Ecommerce request failed: {}", res.text().await?);
+        return Err(ECommerceError::Http(res.text().await?));
     }
 
     let text = res.text().await?;
