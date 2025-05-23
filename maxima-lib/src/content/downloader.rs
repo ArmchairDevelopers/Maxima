@@ -10,12 +10,12 @@ use std::{
 
 use crate::{
     content::{
-        zip::CompressionType,
+        manager::DownloaderError,
+        zip::{CompressionType, ZipFile, ZipFileEntry},
         zlib::{restore_zlib_state, write_zlib_state},
     },
     util::{hash::hash_file_crc32, native::maxima_dir},
 };
-use anyhow::{bail, Context, Result};
 use async_compression::tokio::write::DeflateDecoder;
 use async_trait::async_trait;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -33,8 +33,6 @@ use tokio::{
     runtime::Handle,
 };
 use tokio_util::compat::FuturesAsyncReadCompatExt;
-
-use super::zip::{ZipFile, ZipFileEntry};
 
 fn zstate_path(id: &str, path: &str) -> PathBuf {
     let mut path = maxima_dir()
@@ -386,9 +384,7 @@ impl<'a> EntryDownloadRequest<'a> {
         )
         .await;
 
-        let result = tokio::io::copy(&mut stream_reader, &mut wrapper)
-            .await
-            .context(self.entry.name().to_owned());
+        let result = tokio::io::copy(&mut stream_reader, &mut wrapper).await;
         if result.is_err() {
             return Err(DownloadError::ChunkFailed);
         }
@@ -407,13 +403,17 @@ pub struct ZipDownloader {
 }
 
 impl ZipDownloader {
-    pub async fn new<P: AsRef<Path>>(id: &str, zip_url: &str, path: P) -> Result<Self>
+    pub async fn new<P: AsRef<Path>>(
+        id: &str,
+        zip_url: &str,
+        path: P,
+    ) -> Result<Self, DownloaderError>
     where
         PathBuf: From<P>,
     {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
-            bail!("Path is not absolute");
+            return Err(DownloaderError::PathNotAbsolute);
         }
 
         let manifest = ZipFile::fetch(zip_url).await?;
@@ -427,7 +427,11 @@ impl ZipDownloader {
         })
     }
 
-    pub async fn read_zip_entry_bytes(&self, entry: &ZipFileEntry, length: u64) -> Result<Bytes> {
+    pub async fn read_zip_entry_bytes(
+        &self,
+        entry: &ZipFileEntry,
+        length: u64,
+    ) -> Result<Bytes, DownloaderError> {
         let offset = entry.data_offset();
         let compressed_size = *entry.compressed_size();
 
@@ -443,7 +447,7 @@ impl ZipDownloader {
         if !response.status().is_success()
             && response.status() != reqwest::StatusCode::PARTIAL_CONTENT
         {
-            bail!("Failed to download range: {}", response.status());
+            return Err(DownloaderError::Http(response.status()));
         }
 
         let compressed_data = response.bytes().await?;
@@ -453,7 +457,7 @@ impl ZipDownloader {
                 let available_length = std::cmp::min(length, entry_size);
 
                 if available_length > compressed_data.len() as u64 {
-                    bail!("Requested length exceeds entry size");
+                    return Err(DownloaderError::EntrySize);
                 }
 
                 Bytes::copy_from_slice(&compressed_data[..available_length as usize])
@@ -466,7 +470,9 @@ impl ZipDownloader {
 
                 Bytes::from(decompressed_data)
             }
-            _ => bail!("Unsupported compression type"),
+            _ => {
+                return Err(DownloaderError::CompressionType);
+            }
         };
 
         Ok(decompressed_data)
@@ -476,7 +482,7 @@ impl ZipDownloader {
         &self,
         entry: &ZipFileEntry,
         callback: Option<BytesDownloadedCallback>,
-    ) -> Result<usize> {
+    ) -> Result<usize, DownloaderError> {
         let file_path = self.path.join(entry.name());
 
         if !file_path.exists() {

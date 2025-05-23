@@ -1,12 +1,12 @@
 use std::{io, sync::Arc, time::Duration};
 
-use anyhow::anyhow;
 use core::future::Future;
 use derive_builder::Builder;
 use derive_getters::Getters;
 use log::{debug, info, warn};
 use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use tokio::sync::{mpsc, Mutex};
 
 use crate::{
@@ -21,6 +21,19 @@ use super::{
         PresenceUpdateV1, RichPresenceType, RichPresenceV1, SessionCleanupV1,
     },
 };
+
+#[derive(Error, Debug)]
+pub enum RtmError {
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Decode(#[from] prost::DecodeError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+
+    #[error("login failed")]
+    Login,
+}
 
 macro_rules! send_and_forget_rtm_request {
     ($connection_manager: expr, $request_body_name: ident, $comm_name: ident, $comm_initializer:tt) => {
@@ -183,7 +196,7 @@ impl RtmClient {
         }
     }
 
-    pub async fn login(&mut self) -> anyhow::Result<()> {
+    pub async fn login(&mut self) -> Result<(), RtmError> {
         let token = self
             .auth
             .lock()
@@ -217,7 +230,7 @@ impl RtmClient {
             client_version: serde_json::to_string(&client_version)?,
             session_key: None,
             force_disconnect_session_key: None,
-        }).await.ok_or(anyhow!("RTM login failed"))?;
+        }).await.ok_or(RtmError::Login)?;
 
         for ele in res.connected_sessions {
             let platform = PlatformV1::try_from(ele.platform)?;

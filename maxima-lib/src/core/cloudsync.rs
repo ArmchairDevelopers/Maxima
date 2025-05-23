@@ -1,16 +1,17 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
-
 use super::{endpoints::API_CLOUDSYNC, library::OwnedOffer};
 use crate::core::auth::storage::{AuthError, LockedAuthStorage, TokenError};
-use anyhow::{bail, Context, Result};
+use crate::core::launch::LaunchMode;
 use derive_getters::Getters;
 use futures::StreamExt;
+use glob::{GlobError, PatternError};
 use log::debug;
-use reqwest::{Client, ClientBuilder};
+use reqwest::{header::ToStrError, Client, ClientBuilder};
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fmt::Debug,
+    path::{Path, PathBuf},
+};
 use thiserror::Error;
 use tokio::{
     fs::{File, OpenOptions},
@@ -28,7 +29,21 @@ pub enum CloudSyncError {
     Request(#[from] reqwest::Error),
     #[error(transparent)]
     Token(#[from] TokenError),
+    #[error(transparent)]
+    Xml(#[from] quick_xml::de::DeError),
+    #[error(transparent)]
+    Glob(#[from] GlobError),
+    #[error(transparent)]
+    Pattern(#[from] PatternError),
+    #[error(transparent)]
+    ToStr(#[from] ToStrError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 
+    #[error("failed to acquire {0:?}")]
+    LockAcquire(CloudSyncLockMode),
+    #[error("game has no cloudsync configuration")]
+    NoConfig,
     #[error("you are not signed in")]
     NotSignedIn,
 }
@@ -38,11 +53,11 @@ pub enum CloudSyncLockMode {
     Write,
 }
 
-impl CloudSyncLockMode {
-    pub fn key(&self) -> &'static str {
+impl Debug for CloudSyncLockMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CloudSyncLockMode::Read => "readlock",
-            CloudSyncLockMode::Write => "writelock",
+            CloudSyncLockMode::Read => write!(f, "readlock"),
+            CloudSyncLockMode::Write => write!(f, "writelock"),
         }
     }
 }
@@ -114,7 +129,7 @@ fn unsubstitute_paths<P: AsRef<Path>>(path: P) -> String {
     }
 }
 
-async fn calc_file_md5(file: File) -> Result<String> {
+async fn calc_file_md5(file: File) -> Result<String, CloudSyncError> {
     let len = file.metadata().await?.len();
 
     let buf_len = len.min(1_000_000) as usize;
@@ -155,7 +170,7 @@ impl<'a> CloudSyncLock<'a> {
         lock: String,
         mode: CloudSyncLockMode,
         allowed_files: Vec<PathBuf>,
-    ) -> Result<Self> {
+    ) -> Result<Self, CloudSyncError> {
         let res = client.get(manifest_url).send().await?;
 
         let manifest: CloudSyncManifest = {
@@ -205,20 +220,20 @@ impl<'a> CloudSyncLock<'a> {
 
         res.text().await?;
 
-        debug!("Released CloudSync {} {}", self.mode.key(), self.lock);
+        debug!("Released CloudSync {:?} {}", self.mode, self.lock);
         Ok(())
     }
 
     /// The file syncing functions are some real hastily written code at the moment.
     /// Lots of stuff could be better and merged between them. TODO: Clean it up.
-    pub async fn sync_files(&self) -> Result<()> {
+    pub async fn sync_files(&self) -> Result<(), CloudSyncError> {
         Ok(match self.mode {
             CloudSyncLockMode::Read => self.sync_read_files().await,
             CloudSyncLockMode::Write => self.sync_write_files().await,
         }?)
     }
 
-    async fn sync_read_files(&self) -> Result<()> {
+    async fn sync_read_files(&self) -> Result<(), CloudSyncError> {
         let mut value = CloudSyncRequests::default();
 
         let mut paths = HashMap::new();
@@ -298,7 +313,7 @@ impl<'a> CloudSyncLock<'a> {
         Ok(())
     }
 
-    async fn sync_write_files(&self) -> Result<()> {
+    async fn sync_write_files(&self) -> Result<(), CloudSyncError> {
         let mut auth_reqs = CloudSyncRequests::default();
 
         enum WriteData {
@@ -307,7 +322,7 @@ impl<'a> CloudSyncLock<'a> {
         }
 
         impl WriteData {
-            pub async fn file_key(&self) -> Result<String> {
+            pub async fn file_key(&self) -> Result<String, CloudSyncError> {
                 Ok(match self {
                     WriteData::File(_name, file, hash) => {
                         format!("{}-{}", file.metadata().await?.len(), hash)
@@ -419,7 +434,7 @@ impl<'a> CloudSyncLock<'a> {
             };
 
             req = req.header("Content-Length", length);
-            req.send().await.context(name)?.error_for_status()?;
+            req.send().await?.error_for_status()?;
 
             debug!(
                 "Uploaded CloudSync file [{:?}, {} bytes]",
@@ -440,11 +455,7 @@ impl CloudSyncClient {
     pub fn new(auth: LockedAuthStorage) -> Self {
         Self {
             auth,
-            client: ClientBuilder::default()
-                .gzip(true)
-                .build()
-                .context("Failed to build CloudSync HTTP client")
-                .unwrap(),
+            client: ClientBuilder::default().gzip(true).build().unwrap(),
         }
     }
 
@@ -452,7 +463,7 @@ impl CloudSyncClient {
         &self,
         offer: &OwnedOffer,
         mode: CloudSyncLockMode,
-    ) -> Result<CloudSyncLock> {
+    ) -> Result<CloudSyncLock, CloudSyncError> {
         let id = format!(
             "{}_{}",
             offer.offer().primary_master_title_id(),
@@ -475,10 +486,7 @@ impl CloudSyncClient {
                 }
             }
         } else {
-            bail!(
-                "No cloud save configuration for {}",
-                offer.offer().display_name()
-            );
+            return Err(CloudSyncError::NoConfig);
         }
 
         Ok(self.obtain_lock_raw(&id, mode, allowed_files).await?)
@@ -489,28 +497,22 @@ impl CloudSyncClient {
         id: &str,
         mode: CloudSyncLockMode,
         allowed_files: Vec<PathBuf>,
-    ) -> Result<CloudSyncLock> {
+    ) -> Result<CloudSyncLock, CloudSyncError> {
         let (token, user_id) = acquire_auth(&self.auth).await?;
 
         let res = self
             .client
-            .post(format!(
-                "{}/{}/{}/{}",
-                API_CLOUDSYNC,
-                mode.key(),
-                user_id,
-                id
-            ))
+            .post(format!("{}/{:?}/{}/{}", API_CLOUDSYNC, mode, user_id, id))
             .header(AUTH_HEADER, token)
             .send()
             .await?;
         let lock = res.headers().get("x-origin-sync-lock");
         if lock.is_none() {
-            bail!("Failed to acquire {}", mode.key());
+            return Err(CloudSyncError::LockAcquire(mode));
         }
 
         let lock = lock.unwrap().to_str()?.to_owned();
-        debug!("Obtained CloudSync {}: {}", mode.key(), lock);
+        debug!("Obtained CloudSync {:?}: {}", mode, lock);
 
         let text = res.text().await?;
         let sync: CloudSyncSync = quick_xml::de::from_str(&text)?;
@@ -533,10 +535,10 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn read_files() -> Result<()> {
+    async fn read_files() -> Result<(), CloudSyncError> {
         let auth = AuthStorage::load()?;
         if !auth.lock().await.logged_in().await? {
-            bail!("Test cannot run when logged out");
+            return Err(CloudSyncError::NotSignedIn);
         }
 
         let mut library = GameLibrary::new(auth.clone()).await;
@@ -556,10 +558,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_files() -> Result<()> {
+    async fn write_files() -> Result<(), CloudSyncError> {
         let auth = AuthStorage::load()?;
         if !auth.lock().await.logged_in().await? {
-            bail!("Test cannot run when logged out");
+            return Err(CloudSyncError::NotSignedIn);
         }
 
         let mut library = GameLibrary::new(auth.clone()).await;

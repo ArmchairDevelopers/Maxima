@@ -1,24 +1,21 @@
 use std::{collections::HashMap, path::PathBuf};
 
-use crate::core::manifest::ManifestError;
-use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
-use anyhow::{bail, Result};
-use derive_getters::Getters;
-use thiserror::Error;
-
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
+use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
+use derive_getters::Getters;
+use thiserror::Error;
 
 use super::{
     auth::storage::LockedAuthStorage,
     locale::Locale,
-    manifest::{self, GameManifest, MANIFEST_RELATIVE_PATH},
+    manifest::{self, GameManifest, ManifestError, MANIFEST_RELATIVE_PATH},
     service_layer::{
         ServiceGameProductType, ServiceGetLegacyCatalogDefsRequestBuilder,
         ServiceGetPreloadedOwnedGamesRequest, ServiceGetPreloadedOwnedGamesRequestBuilder,
-        ServiceLayerClient, ServiceLegacyOffer, ServicePlatform, ServiceStorefront, ServiceUser,
-        ServiceUserGameProduct, SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
-        SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
+        ServiceGetPreloadedOwnedGamesRequestBuilderError, ServiceLayerClient, ServiceLegacyOffer,
+        ServicePlatform, ServiceStorefront, ServiceUser, ServiceUserGameProduct,
+        SERVICE_REQUEST_GETLEGACYCATALOGDEFS, SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
     },
 };
 
@@ -26,11 +23,19 @@ use super::{
 pub enum LibraryError {
     #[error(transparent)]
     Manifest(#[from] ManifestError),
+    #[error(transparent)]
+    ServiceGetPreloadedOwnedGamesRequestBuilderError(
+        #[from] ServiceGetPreloadedOwnedGamesRequestBuilderError,
+    ),
 
     #[error("no manifest found")]
     NoManifest,
+    #[error("game was not installed")]
+    NotInstalled,
     #[error("no execute path found")]
     NoPath,
+    #[error("version info unavailable")]
+    NoVersion,
 }
 
 #[derive(Clone, Getters)]
@@ -88,20 +93,20 @@ impl OwnedOffer {
         Ok(parse_registry_path(&path).await)
     }
 
-    pub async fn installed_version(&self) -> Result<String> {
+    pub async fn installed_version(&self) -> Result<String, LibraryError> {
         if !self.is_installed().await {
-            bail!("Not installed")
+            return Err(LibraryError::NotInstalled);
         }
 
         let manifest = self.local_manifest().await;
         if manifest.is_none() {
-            bail!("No manifest found for {}", self.slug);
+            return Err(LibraryError::NoManifest);
         }
 
         if let Some(version) = manifest.unwrap().version() {
             Ok(version)
         } else {
-            bail!("No version found for {}", self.slug)
+            return Err(LibraryError::NoVersion);
         }
     }
 
@@ -321,7 +326,11 @@ impl GameLibrary {
         self.request_page_concurrent(Locale::EnUs, 1).await.unwrap();
     }
 
-    async fn request_page_concurrent(&mut self, locale: Locale, page: u32) -> Result<()> {
+    async fn request_page_concurrent(
+        &mut self,
+        locale: Locale,
+        page: u32,
+    ) -> Result<(), LibraryError> {
         let responses: Vec<ServiceUserGameProduct> = {
             let request = GameLibrary::library_request(
                 &locale,
@@ -387,7 +396,7 @@ impl GameLibrary {
         r#type: ServiceGameProductType,
         entitlement_enabled: bool,
         page: u32,
-    ) -> Result<ServiceGetPreloadedOwnedGamesRequest> {
+    ) -> Result<ServiceGetPreloadedOwnedGamesRequest, LibraryError> {
         Ok(ServiceGetPreloadedOwnedGamesRequestBuilder::default()
             .is_mac(false)
             .locale(locale.to_owned())

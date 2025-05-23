@@ -47,27 +47,26 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 
 use self::{
-    auth::storage::{AuthStorage, LockedAuthStorage},
+    auth::storage::{AuthError, AuthStorage, LockedAuthStorage, TokenError},
     cache::DynamicCache,
     launch::ActiveGameContext,
     library::GameLibrary,
     locale::Locale,
     service_layer::{
-        ServiceAvatarListBuilder, ServiceFriends, ServiceGetBasicPlayerRequestBuilder,
-        ServiceGetMyFriendsRequestBuilder, ServiceGetUserPlayerRequest, ServiceImage,
-        ServiceImageBuilder, ServiceLayerClient, ServicePlayer, ServicePlayerBuilder, ServiceUser,
-        ServiceUserBuilder, SERVICE_REQUEST_GETBASICPLAYER, SERVICE_REQUEST_GETMYFRIENDS,
+        ServiceAvatarListBuilder, ServiceAvatarListBuilderError, ServiceFriends,
+        ServiceGetBasicPlayerRequestBuilder, ServiceGetMyFriendsRequestBuilder,
+        ServiceGetUserPlayerRequest, ServiceImage, ServiceImageBuilder, ServiceImageBuilderError,
+        ServiceLayerClient, ServiceLayerError, ServicePlayer, ServicePlayerBuilder,
+        ServicePlayerBuilderError, ServiceUser, ServiceUserBuilder, ServiceUserBuilderError,
+        SERVICE_REQUEST_GETBASICPLAYER, SERVICE_REQUEST_GETMYFRIENDS,
         SERVICE_REQUEST_GETUSERPLAYER,
     },
 };
-use crate::core::auth::storage::TokenError;
-use crate::core::service_layer::ServiceLayerError;
-use crate::util::native::NativeError;
 use crate::{
-    content::manager::ContentManager,
-    lsx::{self, types::LSXRequestType},
+    content::manager::{ContentManager, ContentManagerError},
+    lsx::{self, service::LSXServerError, types::LSXRequestType},
     rtm::client::{BasicPresence, RtmClient},
-    util::native::maxima_dir,
+    util::native::{maxima_dir, NativeError},
 };
 
 mod error;
@@ -137,12 +136,34 @@ pub struct MaximaOptions {
     dummy_local_user: bool,
 }
 
+#[derive(Error, Debug)]
+pub enum MaximaCreationError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+    #[error(transparent)]
+    ContentManager(#[from] ContentManagerError),
+    #[error(transparent)]
+    MaximaOptionsBuilder(#[from] MaximaOptionsBuilderError),
+    #[error(transparent)]
+    ParseInt(#[from] std::num::ParseIntError),
+    #[error(transparent)]
+    ServiceAvatarListBuilder(#[from] ServiceAvatarListBuilderError),
+    #[error(transparent)]
+    ServiceImageBuilder(#[from] ServiceImageBuilderError),
+    #[error(transparent)]
+    ServicePlayerBuilder(#[from] ServicePlayerBuilderError),
+    #[error(transparent)]
+    ServiceUserBuilder(#[from] ServiceUserBuilderError),
+}
+
 pub type LockedMaxima = Arc<Mutex<Maxima>>;
 
 impl Maxima {
-    pub async fn new_with_options(options: MaximaOptions) -> Result<LockedMaxima> {
+    pub async fn new_with_options(
+        options: MaximaOptions,
+    ) -> Result<LockedMaxima, MaximaCreationError> {
         let lsx_port = if let Ok(lsx_port) = env::var("MAXIMA_LSX_PORT") {
-            lsx_port.parse::<u16>().unwrap()
+            lsx_port.parse::<u16>()?
         } else {
             3216
         };
@@ -215,7 +236,7 @@ impl Maxima {
         })))
     }
 
-    pub async fn new() -> Result<LockedMaxima> {
+    pub async fn new() -> Result<LockedMaxima, MaximaCreationError> {
         Maxima::new_with_options(
             MaximaOptionsBuilder::default()
                 .load_auth_storage(true)
@@ -225,7 +246,7 @@ impl Maxima {
         .await
     }
 
-    pub async fn start_lsx(&self, maxima: LockedMaxima) -> Result<()> {
+    pub async fn start_lsx(&self, maxima: LockedMaxima) -> Result<(), LSXServerError> {
         let lsx_port = self.lsx_port;
 
         tokio::spawn(async move {
