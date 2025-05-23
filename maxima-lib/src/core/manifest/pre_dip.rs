@@ -1,9 +1,9 @@
 #![allow(non_snake_case)]
 
-use std::path::PathBuf;
 use crate::{core::manifest::ManifestError, util::native::platform_path};
 use derive_getters::Getters;
 use serde::Deserialize;
+use std::path::PathBuf;
 
 macro_rules! predip_type {
     (
@@ -133,8 +133,8 @@ impl PreDiPManifest {
 
     #[cfg(windows)]
     pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError> {
-        use tokio::process::Command;
         use crate::util::native::NativeError;
+        use tokio::process::Command;
 
         let args = self.collect_touchup_args(install_path);
         let path = install_path.join(&self.executable.file_path);
@@ -144,7 +144,9 @@ impl PreDiPManifest {
 
         let status = child.spawn()?.wait().await?;
         if !status.success() {
-            return Err(ManifestError::Native(NativeError::Command(status.code().unwrap())));
+            return Err(ManifestError::Native(NativeError::Command(
+                status.code().unwrap(),
+            )));
         }
 
         Ok(())

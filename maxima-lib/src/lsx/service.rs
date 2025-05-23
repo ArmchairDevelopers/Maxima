@@ -51,8 +51,7 @@ pub async fn start_server(port: u16, maxima: LockedMaxima) -> Result<(), LSXServ
                     sleep(Duration::from_millis(20)).await;
                     continue;
                 }
-
-                panic!("Internal error in LSX server: {}", kind);
+                return Err(LSXServerError::Io(err));
             }
         };
 

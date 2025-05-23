@@ -1,6 +1,7 @@
 use std::{
     env,
     fs::create_dir_all,
+    num::ParseIntError,
     path::{Path, PathBuf},
 };
 use thiserror::Error;
@@ -70,10 +71,22 @@ pub enum NativeError {
     #[error(transparent)]
     TomlSer(#[from] toml::ser::Error),
     #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
     StripPrefix(#[from] std::path::StripPrefixError),
+    #[error(transparent)]
+    ParseInt(#[from] ParseIntError),
 
     #[error("missing `{0}` environment variable")]
     MissingEnvironmentVariable(String),
+    #[error("could not get the parent directory")]
+    MissingParent,
+    #[error("could not convert path to a string")]
+    Stringify,
+    #[error("could not find PID")]
+    Pid,
+    #[error("could not find PID pattern")]
+    PidPattern,
     #[cfg(target_os = "windows")]
     #[error("could not find window")]
     CantFindWindow,
@@ -137,7 +150,7 @@ pub fn take_foreground_focus() -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn module_path() -> PathBuf {
+pub fn module_path() -> Result<PathBuf, NativeError> {
     // Get a handle to the DLL
     let mut maxima_mod_name = OsString::from("maxima.dll")
         .encode_wide()
@@ -168,18 +181,15 @@ pub fn module_path() -> PathBuf {
 }
 
 #[cfg(target_os = "linux")]
-pub fn module_path() -> PathBuf {
+pub fn module_path() -> Result<PathBuf, NativeError> {
     let path = std::fs::read_link("/proc/self/exe");
-    if path.is_err() {
-        panic!("Invalid module path!");
-    }
 
-    path.unwrap()
+    Ok(path?)
 }
 
 #[cfg(target_os = "macos")]
-pub fn module_path() -> PathBuf {
-    env::current_exe().unwrap()
+pub fn module_path() -> Result<PathBuf, NativeError> {
+    env::current_exe()?
 }
 
 #[cfg(not(unix))]

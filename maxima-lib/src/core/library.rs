@@ -1,9 +1,10 @@
 use std::{collections::HashMap, path::PathBuf};
 
+use crate::core::manifest::ManifestError;
+use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
 use anyhow::{bail, Result};
 use derive_getters::Getters;
-
-use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
+use thiserror::Error;
 
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
@@ -20,6 +21,17 @@ use super::{
         SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
     },
 };
+
+#[derive(Error, Debug)]
+pub enum LibraryError {
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
+
+    #[error("no manifest found")]
+    NoManifest,
+    #[error("no execute path found")]
+    NoPath,
+}
 
 #[derive(Clone, Getters)]
 pub struct OwnedOffer {
@@ -49,10 +61,10 @@ impl OwnedOffer {
             .to_owned()
     }
 
-    pub async fn execute_path(&self, trial: bool) -> Result<PathBuf> {
+    pub async fn execute_path(&self, trial: bool) -> Result<PathBuf, LibraryError> {
         let manifest = self.local_manifest().await;
         if manifest.is_none() {
-            bail!("No manifest found for {}", self.slug);
+            return Err(LibraryError::NoManifest);
         }
 
         let path = if let Some(path) = manifest.unwrap().execute_path(trial) {
@@ -70,7 +82,7 @@ impl OwnedOffer {
                 .unwrap()
                 .to_owned()
         } else {
-            bail!("No execute path found");
+            return Err(LibraryError::NoPath);
         };
 
         Ok(parse_registry_path(&path).await)

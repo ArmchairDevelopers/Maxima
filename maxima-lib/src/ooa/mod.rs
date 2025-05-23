@@ -2,7 +2,6 @@ use aes::cipher::block_padding::UnpadError;
 use aes::cipher::{
     block_padding::Pkcs7, generic_array::GenericArray, BlockDecryptMut, BlockEncryptMut, KeyIvInit,
 };
-use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Utc};
 use log::{debug, warn};
 use std::string::FromUtf8Error;
@@ -13,11 +12,12 @@ use std::{
 };
 use tokio::fs::{self, File};
 
-use base64::{engine::general_purpose, Engine};
+use base64::{engine::general_purpose, DecodeError, Engine};
 
 use crate::core::{auth::hardware::HardwareInfo, endpoints::API_PROXY_NOVAFUSION_LICENSES};
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
+use crate::util::native::NativeError;
 use lazy_static::lazy_static;
 use quick_xml::DeError;
 use regex::Regex;
@@ -72,6 +72,8 @@ pub enum OOAState {
 #[derive(Error, Debug)]
 pub enum LicenseError {
     #[error(transparent)]
+    ChronoParse(#[from] chrono::ParseError),
+    #[error(transparent)]
     Request(#[from] reqwest::Error),
     #[error(transparent)]
     ToStr(#[from] ToStrError),
@@ -81,6 +83,16 @@ pub enum LicenseError {
     Utf8(#[from] FromUtf8Error),
     #[error(transparent)]
     DeError(#[from] DeError),
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Pe(#[from] pelite::Error),
+    #[error(transparent)]
+    PeFind(#[from] pelite::resources::FindError),
 
     #[error("license request failed")]
     Http(String),
@@ -102,7 +114,7 @@ pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
     OOAState::SignatureDecoded
 }
 
-pub async fn detect_ooa_version(game_path: PathBuf) -> Result<u32> {
+pub async fn detect_ooa_version(game_path: PathBuf) -> Result<u32, LicenseError> {
     #[cfg(unix)]
     use crate::unix::fs::case_insensitive_path;
     let activation_dll = game_path.join("Core/activation.dll");
@@ -160,7 +172,7 @@ pub enum LicenseAuth {
     Direct(String, String),
 }
 
-pub async fn needs_license_update(content_id: &str) -> Result<bool> {
+pub async fn needs_license_update(content_id: &str) -> Result<bool, LicenseError> {
     let path = get_license_dir()?.join(format!("{}.dlf", content_id));
     if !path.exists() {
         return Ok(true);
@@ -177,7 +189,7 @@ pub async fn needs_license_update(content_id: &str) -> Result<bool> {
         return Ok(true);
     }
 
-    let license = license.unwrap();
+    let license = license?;
 
     // Not actually sure how long licenses last, two weeks is a guesstimate
     let date: DateTime<Utc> = license.start_time.parse()?;
@@ -188,7 +200,7 @@ pub async fn request_and_save_license(
     auth: &LicenseAuth,
     content_id: &str,
     mut game_path: PathBuf,
-) -> Result<()> {
+) -> Result<(), LicenseError> {
     if game_path.is_file() {
         game_path = game_path.parent().unwrap().to_path_buf();
     }
@@ -282,7 +294,7 @@ pub fn decrypt_license(data: &[u8]) -> Result<License, LicenseError> {
     Ok(quick_xml::de::from_str(&data_str)?)
 }
 
-pub fn encrypt_license(data: &str) -> Result<Vec<u8>> {
+pub fn encrypt_license(data: &str) -> Result<Vec<u8>, LicenseError> {
     let key = GenericArray::from_slice(&OOA_CRYPTO_KEY);
     let iv = GenericArray::from_slice(&[0u8; 16]);
 
@@ -290,7 +302,11 @@ pub fn encrypt_license(data: &str) -> Result<Vec<u8>> {
     Ok(cipher.encrypt_padded_vec_mut::<Pkcs7>(data.as_bytes()))
 }
 
-pub async fn save_license(license: &License, state: OOAState, path: PathBuf) -> Result<()> {
+pub async fn save_license(
+    license: &License,
+    state: OOAState,
+    path: PathBuf,
+) -> Result<(), LicenseError> {
     let mut data = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>".to_string();
     data.push_str(quick_xml::se::to_string(license)?.as_str());
 
@@ -315,7 +331,7 @@ pub async fn save_license(license: &License, state: OOAState, path: PathBuf) -> 
     Ok(())
 }
 
-pub async fn save_licenses(license: &License, state: OOAState) -> Result<()> {
+pub async fn save_licenses(license: &License, state: OOAState) -> Result<(), LicenseError> {
     let path = get_license_dir()?;
 
     debug!("Saving the license {license:#?}");
@@ -337,14 +353,14 @@ pub async fn save_licenses(license: &License, state: OOAState) -> Result<()> {
 }
 
 #[cfg(windows)]
-pub fn get_license_dir() -> Result<PathBuf> {
+pub fn get_license_dir() -> Result<PathBuf, NativeError> {
     let path = format!("C:/{}", LICENSE_PATH.to_string());
     create_dir_all(&path)?;
     Ok(PathBuf::from(path))
 }
 
 #[cfg(unix)]
-pub fn get_license_dir() -> Result<PathBuf> {
+pub fn get_license_dir() -> Result<PathBuf, NativeError> {
     use crate::unix::wine::wine_prefix_dir;
 
     let path = format!(

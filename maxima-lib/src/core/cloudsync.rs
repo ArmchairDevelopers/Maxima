@@ -3,21 +3,35 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::{endpoints::API_CLOUDSYNC, library::OwnedOffer};
+use crate::core::auth::storage::{AuthError, LockedAuthStorage, TokenError};
 use anyhow::{bail, Context, Result};
 use derive_getters::Getters;
 use futures::StreamExt;
 use log::debug;
 use reqwest::{Client, ClientBuilder};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
 };
 
-use super::{auth::storage::LockedAuthStorage, endpoints::API_CLOUDSYNC, library::OwnedOffer};
-
 const AUTH_HEADER: &str = "X-Origin-AuthToken";
 const LOCK_HEADER: &str = "X-Origin-Sync-Lock";
+
+#[derive(Error, Debug)]
+pub enum CloudSyncError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+    #[error(transparent)]
+    Request(#[from] reqwest::Error),
+    #[error(transparent)]
+    Token(#[from] TokenError),
+
+    #[error("you are not signed in")]
+    NotSignedIn,
+}
 
 pub enum CloudSyncLockMode {
     Read,
@@ -33,13 +47,13 @@ impl CloudSyncLockMode {
     }
 }
 
-async fn acquire_auth(auth: &LockedAuthStorage) -> Result<(String, String)> {
+async fn acquire_auth(auth: &LockedAuthStorage) -> Result<(String, String), CloudSyncError> {
     let mut auth = auth.lock().await;
 
     let token = auth.access_token().await?;
     let user_id = auth.user_id().await?;
     if token.is_none() || user_id.is_none() {
-        bail!("You are not signed in");
+        return Err(CloudSyncError::NotSignedIn);
     }
 
     let token = token.unwrap();
@@ -178,7 +192,7 @@ impl<'a> CloudSyncLock<'a> {
         })
     }
 
-    pub async fn release(&self) -> Result<()> {
+    pub async fn release(&self) -> Result<(), CloudSyncError> {
         let (token, user_id) = acquire_auth(self.auth).await?;
 
         let res = self

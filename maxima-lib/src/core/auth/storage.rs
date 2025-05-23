@@ -60,6 +60,8 @@ pub enum AuthError {
 
     #[error("no token was provided")]
     NoToken,
+    #[error("failed to find auth code")]
+    NoAuthCode,
     #[error("invalid redirect or chain `{0:?}`")]
     InvalidRedirect(Option<String>),
 }

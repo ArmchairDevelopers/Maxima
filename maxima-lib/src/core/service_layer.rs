@@ -32,6 +32,13 @@ pub enum ServiceLayerError {
     AuthToken(#[from] TokenError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    ServiceAvailableBuildsRequestBuilderError(#[from] ServiceAvailableBuildsRequestBuilderError),
+    #[error(transparent)]
+    ServiceAvailableBuildsBuilderError(#[from] ServiceAvailableBuildsBuilderError),
+    #[error(transparent)]
+    ServiceDownloadUrlRequestBuilderError(#[from] ServiceDownloadUrlRequestBuilderError),
+
     #[error("HTTP {status_code:?}: `{message}`")]
     Http {
         status_code: StatusCode,

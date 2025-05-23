@@ -8,20 +8,51 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use anyhow::{bail, Result};
-
 use crate::{
-    core::cloudsync::CloudSyncLockMode,
-    ooa::{needs_license_update, request_and_save_license, LicenseAuth},
-    util::{registry::bootstrap_path, simple_crypto},
+    core::{
+        auth::storage::TokenError, cloudsync::CloudSyncError, cloudsync::CloudSyncLockMode,
+        library::LibraryError, library::OwnedOffer, service_layer::ServiceLayerError, Maxima,
+    },
+    ooa::{needs_license_update, request_and_save_license, LicenseAuth, LicenseError},
+    util::{native::NativeError, registry::bootstrap_path, simple_crypto},
 };
+use thiserror::Error;
 
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
 
-use super::{library::OwnedOffer, Maxima};
-use crate::util::native::NativeError;
 use serde::{Deserialize, Serialize};
+
+#[derive(Error, Debug)]
+pub enum LaunchError {
+    #[error(transparent)]
+    CloudSync(#[from] CloudSyncError),
+    #[error(transparent)]
+    Library(#[from] LibraryError),
+    #[error(transparent)]
+    License(#[from] LicenseError),
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error(transparent)]
+    ServiceLayer(#[from] ServiceLayerError),
+    #[error(transparent)]
+    Token(#[from] TokenError),
+
+    #[error("no offer was found for id `{0}`")]
+    NoOfferFound(String),
+    #[error("offline mode is not yet supported")]
+    Offline,
+    #[error("game path must be specified when launching in OnlineOffline mode")]
+    GamePathOffline,
+    #[error("game path not found")]
+    GamePath,
+    #[error("game is not installed")]
+    NotInstalled,
+    #[error("bootstrap was not found! Please re-install maxima")]
+    BootstrapMissing,
+    #[error("content ID was specified as an offer ID when launching in OnlineOffline mode")]
+    ContentIdAsOfferId,
+}
 
 pub enum StartupStage {
     Launch,
@@ -116,17 +147,17 @@ pub async fn start_game(
     mode: LaunchMode,
     game_path_override: Option<String>,
     mut game_args: Vec<String>,
-) -> Result<()> {
+) -> Result<(), LaunchError> {
     let mut maxima = maxima_arc.lock().await;
     info!("Initiating game launch with {}...", mode);
 
     if let LaunchMode::OnlineOffline(ref content_id, _, _) = mode {
         if game_path_override.is_none() {
-            bail!("Game path must be specified when launching in OnlineOffline mode");
+            return Err(LaunchError::GamePathOffline);
         }
 
         if content_id.starts_with("Origin.OFR") {
-            bail!("Content ID was specified as an offer ID when launching in OnlineOffline mode");
+            return Err(LaunchError::ContentIdAsOfferId);
         }
     }
 
@@ -135,12 +166,12 @@ pub async fn start_game(
             let access_token = &maxima.access_token().await?;
             let offer = maxima.mut_library().game_by_base_offer(offer_id).await;
             if offer.is_none() {
-                bail!("Offer not found");
+                return Err(LaunchError::NoOfferFound(offer_id.clone()));
             }
 
             let offer = offer.unwrap();
             if !offer.is_installed().await {
-                bail!("Game is not installed");
+                return Err(LaunchError::NotInstalled);
             }
 
             let content_id = offer.offer().content_id().to_owned();
@@ -154,7 +185,7 @@ pub async fn start_game(
         } else if let LaunchMode::OnlineOffline(ref content_id, _, _) = mode {
             (content_id.to_owned(), true, None, String::new())
         } else {
-            bail!("Offline mode is not yet supported");
+            return Err(LaunchError::Offline);
         };
 
     // Need to move this into Maxima and have a "current game" system
@@ -163,7 +194,7 @@ pub async fn start_game(
     } else if !online_offline {
         offer.as_ref().unwrap().execute_path(false).await?
     } else {
-        bail!("Game path not found");
+        return Err(LaunchError::GamePath);
     };
 
     let dir = path.parent().unwrap().to_str().unwrap();
@@ -226,7 +257,11 @@ pub async fn start_game(
         game_args.append(&mut parse_arguments(args.as_str()));
     }
 
-    let mut child = Command::new(bootstrap_path());
+    if !bootstrap_path()?.exists() {
+        return Err(LaunchError::BootstrapMissing);
+    }
+
+    let mut child = Command::new(bootstrap_path()?);
     child.arg("launch");
 
     let bootstrap_args = BootstrapLaunchArgs {

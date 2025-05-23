@@ -217,8 +217,8 @@ impl DiPManifest {
 
     #[cfg(windows)]
     pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError> {
-        use tokio::process::Command;
         use crate::util::native::NativeError;
+        use tokio::process::Command;
 
         let args = self.collect_touchup_args(install_path);
         let path = install_path.join(&self.touchup.path());
@@ -228,7 +228,9 @@ impl DiPManifest {
 
         let status = child.spawn()?.wait().await?;
         if !status.success() {
-            return Err(ManifestError::Native(NativeError::Command(status.code().unwrap())));
+            return Err(ManifestError::Native(NativeError::Command(
+                status.code().unwrap(),
+            )));
         }
 
         Ok(())

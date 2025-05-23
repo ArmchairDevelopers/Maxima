@@ -35,7 +35,7 @@ use std::{collections::HashMap, env, fs};
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
 
-use super::native::module_path;
+use super::native::{module_path, NativeError};
 
 #[cfg(target_pointer_width = "64")]
 pub const REG_ARCH_PATH: &str = "SOFTWARE\\WOW6432Node";
@@ -50,7 +50,7 @@ pub fn check_registry_validity() -> Result<()> {
     let origin = hklm.open_subkey(format!("{}\\Origin", REG_ARCH_PATH))?;
 
     let path: String = origin.get_value("ClientPath")?;
-    let valid = path == bootstrap_path().to_str().unwrap();
+    let valid = path == bootstrap_path()?.to_str().unwrap();
     if !valid {
         bail!("Invalid stored client path");
     }
@@ -207,13 +207,13 @@ pub fn read_game_path(name: &str) -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
-pub fn bootstrap_path() -> PathBuf {
-    module_path().parent().unwrap().join("maxima-bootstrap.exe")
+pub fn bootstrap_path() -> std::result::Result<PathBuf, NativeError> {
+    module_path()?.parent()?.join("maxima-bootstrap.exe")
 }
 
 #[cfg(windows)]
 pub fn launch_bootstrap() -> Result<()> {
-    let path = bootstrap_path();
+    let path = bootstrap_path()?;
 
     let verb = "runas";
     let file = path.to_str().unwrap();
@@ -250,7 +250,7 @@ pub fn set_up_registry() -> Result<()> {
     let (origin, _) =
         hklm.create_subkey_with_flags(format!("{}\\Origin", REG_ARCH_PATH), KEY_WRITE)?;
 
-    let bootstrap_path = &bootstrap_path().to_str().unwrap().to_string();
+    let bootstrap_path = &bootstrap_path()?.to_str()?.to_string();
     origin.set_value("ClientPath", bootstrap_path)?;
 
     let (eax_32, _) = hklm.create_subkey_with_flags(REG_EAX32_PATH, KEY_WRITE)?;
@@ -287,7 +287,10 @@ fn register_custom_protocol(protocol: &str, name: &str, executable: &str) -> Res
 
 #[cfg(target_os = "linux")]
 pub fn set_up_registry() -> Result<()> {
-    let bootstrap_path = &bootstrap_path().to_str().unwrap().to_string();
+    let bootstrap_path = &bootstrap_path()?
+        .to_str()
+        .ok_or(NativeError::Stringify)?
+        .to_string();
 
     // Hijack Qt's protocol for our login redirection
     register_custom_protocol("qrc", "Maxima Launcher", bootstrap_path)?;
@@ -435,8 +438,11 @@ pub fn read_game_path(_name: &str) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn bootstrap_path() -> PathBuf {
-    module_path().parent().unwrap().join("maxima-bootstrap")
+pub fn bootstrap_path() -> Result<PathBuf, NativeError> {
+    Ok(module_path()?
+        .parent()
+        .ok_or(NativeError::MissingParent)?
+        .join("maxima-bootstrap"))
 }
 
 #[cfg(target_os = "macos")]

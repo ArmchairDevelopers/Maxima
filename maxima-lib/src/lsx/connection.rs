@@ -42,11 +42,15 @@ use super::{
         LSXResponse, LSX,
     },
 };
-use crate::core::auth::storage::TokenError;
 use crate::{
-    core::{launch::ActiveGameContext, LockedMaxima, Maxima, MaximaEvent},
+    core::{
+        auth::storage::TokenError, launch::ActiveGameContext, LockedMaxima, Maxima, MaximaEvent,
+    },
     lsx::types::LSXRequestType,
-    util::simple_crypto::{simple_decrypt, simple_encrypt},
+    util::{
+        native::NativeError,
+        simple_crypto::{simple_decrypt, simple_encrypt},
+    },
 };
 
 const CORE_SENDER: &str = "EALS";
@@ -125,7 +129,7 @@ impl ConnectionState {
     }
 }
 
-pub fn get_os_pid(context: &ActiveGameContext) -> Result<u32> {
+pub fn get_os_pid(context: &ActiveGameContext) -> Result<u32, NativeError> {
     let mut pid = None;
 
     let sys = System::new_all();
@@ -166,7 +170,7 @@ pub async fn get_wine_pid(_launch_id: &str, _name: &str) -> Result<u32> {
 }
 
 #[cfg(target_os = "linux")]
-pub async fn get_wine_pid(launch_id: &str, name: &str) -> Result<u32> {
+pub async fn get_wine_pid(launch_id: &str, name: &str) -> Result<u32, NativeError> {
     use crate::core::background_service::wine_get_pid;
 
     wine_get_pid(launch_id, name).await
@@ -180,11 +184,9 @@ pub struct Connection {
 
 impl Connection {
     pub async fn new(maxima_arc: LockedMaxima, stream: TcpStream) -> Result<Self> {
-        stream.set_nodelay(true).unwrap();
-        stream.set_nonblocking(true).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
+        stream.set_nodelay(true)?;
+        stream.set_nonblocking(true)?;
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
 
         let maxima: MutexGuard<'_, Maxima> = maxima_arc.lock().await;
         let playing = maxima.playing();
@@ -210,7 +212,7 @@ impl Connection {
                     .file_name()
                     .unwrap()
                     .to_str()
-                    .unwrap()
+                    .ok_or(NativeError::Stringify)?
                     .to_owned();
 
                     pid = get_wine_pid(&context.launch_id(), &filename).await;
@@ -331,7 +333,7 @@ impl Connection {
 
         let state = self.state.clone();
         tokio::spawn(async move {
-            let reply = match lsx_message.value {
+            let reply: Result<Option<LSXMessageType>> = match lsx_message.value {
                 LSXMessageType::Event(msg) => Connection::process_event_message(&state, msg).await,
                 LSXMessageType::Request(msg) => {
                     Connection::process_request_message(&state, msg).await
