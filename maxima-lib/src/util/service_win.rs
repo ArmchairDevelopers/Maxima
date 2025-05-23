@@ -1,4 +1,3 @@
-use anyhow::{bail, Result};
 use log::{debug, info};
 use std::ffi::{CString, OsStr, OsString};
 use std::path::PathBuf;
@@ -18,15 +17,36 @@ use windows_service::service::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-use is_elevated::is_elevated;
-
 use super::native::{module_path, NativeError};
 use super::registry::launch_bootstrap;
+use is_elevated::is_elevated;
+use thiserror::Error;
 
 pub const SERVICE_NAME: &str = "MaximaBackgroundService";
 pub const SERVICE_DISPLAY_NAME: &str = "Maxima Background Service";
 
-pub fn register_service() -> Result<()> {
+#[derive(Error, Debug)]
+pub enum BackgroundServiceError {
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error(transparent)]
+    WindowsService(#[from] windows_service::Error),
+    #[error(transparent)]
+    Nul(#[from] prost::alloc::ffi::NulError),
+
+    #[error("failed to find service when configuring security")]
+    Absent,
+    #[error("failed to set service security attributes: `{0}`")]
+    SecurityAttributes(std::io::Error),
+    #[error("unable to convert security descriptor to string: `{0}`")]
+    SecurityDescriptorToString(std::io::Error),
+    #[error("unable to query service object security: `{0}`")]
+    ServiceObjectSecurity(std::io::Error),
+    #[error("unable to convert SDDL string to security descriptor: `{0}`")]
+    StringToSecurityDescriptor(std::io::Error),
+}
+
+pub fn register_service() -> Result<(), BackgroundServiceError> {
     let service_manager = service_manager(true)?;
 
     let service_info = ServiceInfo {
@@ -77,7 +97,7 @@ pub fn register_service() -> Result<()> {
     Ok(())
 }
 
-pub unsafe fn init_service_security() -> Result<()> {
+pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     let hscm = OpenSCManagerA(
         std::ptr::null(),
         CString::new("ServicesActive")?.as_ptr(),
@@ -91,7 +111,7 @@ pub unsafe fn init_service_security() -> Result<()> {
     );
 
     if hservice.is_null() {
-        bail!("Failed to find service when configuring security");
+        return Err(BackgroundServiceError::Absent);
     }
 
     // Query the service object security
@@ -106,12 +126,10 @@ pub unsafe fn init_service_security() -> Result<()> {
 
     if result == 0 {
         // The initial call failed; check if the error was related to buffer size
-        let last_error = std::io::Error::last_os_error().raw_os_error().unwrap() as u32;
-        if last_error != winapi::shared::winerror::ERROR_INSUFFICIENT_BUFFER {
-            bail!(
-                "Unable to query service object security. Error: {}",
-                last_error
-            );
+        let last_error = std::io::Error::last_os_error();
+        let raw_error = (&last_error).raw_os_error().unwrap() as u32;
+        if raw_error != winapi::shared::winerror::ERROR_INSUFFICIENT_BUFFER {
+            return Err(BackgroundServiceError::ServiceObjectSecurity(last_error));
         }
     }
 
@@ -129,10 +147,9 @@ pub unsafe fn init_service_security() -> Result<()> {
     );
 
     if result == 0 {
-        bail!(
-            "Unable to query service object security. Error: {}",
-            std::io::Error::last_os_error()
-        );
+        return Err(BackgroundServiceError::ServiceObjectSecurity(
+            std::io::Error::last_os_error(),
+        ));
     }
 
     // Convert the security descriptor to a string
@@ -147,10 +164,9 @@ pub unsafe fn init_service_security() -> Result<()> {
     );
 
     if result == 0 {
-        bail!(
-            "Unable to convert security descriptor to string. Error: {}",
-            std::io::Error::last_os_error()
-        );
+        return Err(BackgroundServiceError::SecurityDescriptorToString(
+            std::io::Error::last_os_error(),
+        ));
     }
 
     let sddl = U16CString::from_ptr_str(sddl_string).to_string_lossy();
@@ -174,10 +190,9 @@ pub unsafe fn init_service_security() -> Result<()> {
     );
 
     if result == 0 {
-        bail!(
-            "Unable to convert SDDL string to security descriptor. Error: {}",
-            std::io::Error::last_os_error()
-        );
+        return Err(BackgroundServiceError::StringToSecurityDescriptor(
+            std::io::Error::last_os_error(),
+        ));
     }
 
     // Set the service object security with the amended security descriptor
@@ -188,16 +203,15 @@ pub unsafe fn init_service_security() -> Result<()> {
     );
 
     if result == 0 {
-        bail!(
-            "Failed to set service security attributes. Error: {}",
-            std::io::Error::last_os_error()
-        );
+        return Err(BackgroundServiceError::SecurityAttributes(
+            std::io::Error::last_os_error(),
+        ));
     }
 
     Ok(())
 }
 
-pub fn is_service_valid() -> Result<bool> {
+pub fn is_service_valid() -> Result<bool, BackgroundServiceError> {
     let service_manager = service_manager(false)?;
 
     let result =
@@ -231,7 +245,7 @@ pub fn is_service_valid() -> Result<bool> {
     Ok(true)
 }
 
-pub fn is_service_running() -> Result<bool> {
+pub fn is_service_running() -> Result<bool, BackgroundServiceError> {
     let service_manager = service_manager(false)?;
 
     let service =
@@ -241,16 +255,13 @@ pub fn is_service_running() -> Result<bool> {
     Ok(state == ServiceState::Running)
 }
 
-pub async fn start_service() -> Result<()> {
+pub async fn start_service() -> Result<(), BackgroundServiceError> {
     let service_manager = service_manager(false)?;
 
     let service_result =
-        service_manager.open_service(OsString::from(SERVICE_NAME), ServiceAccess::START);
-    if let Some(windows_service::Error::Winapi(code)) = service_result.as_ref().err() {
-        bail!("Failed to start background service! {}", code);
-    }
+        service_manager.open_service(OsString::from(SERVICE_NAME), ServiceAccess::START)?;
 
-    service_result.unwrap().start(&[OsStr::new("")])?;
+    service_result.start(&[OsStr::new("")])?;
 
     while !is_service_running()? {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -259,16 +270,13 @@ pub async fn start_service() -> Result<()> {
     Ok(())
 }
 
-pub async fn stop_service() -> Result<()> {
+pub async fn stop_service() -> Result<(), BackgroundServiceError> {
     let service_manager = service_manager(false)?;
 
     let service_result =
-        service_manager.open_service(OsString::from(SERVICE_NAME), ServiceAccess::STOP);
-    if let Some(windows_service::Error::Winapi(code)) = service_result.as_ref().err() {
-        bail!("Failed to stop background service! {}", code);
-    }
+        service_manager.open_service(OsString::from(SERVICE_NAME), ServiceAccess::STOP)?;
 
-    service_result.unwrap().stop()?;
+    service_result.stop()?;
 
     while is_service_running()? {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -277,7 +285,7 @@ pub async fn stop_service() -> Result<()> {
     Ok(())
 }
 
-pub fn register_service_user() -> Result<()> {
+pub fn register_service_user() -> Result<(), BackgroundServiceError> {
     if !is_elevated() {
         launch_bootstrap()?;
         return Ok(());
@@ -288,7 +296,7 @@ pub fn register_service_user() -> Result<()> {
     Ok(())
 }
 
-fn service_manager(create: bool) -> Result<ServiceManager> {
+fn service_manager(create: bool) -> Result<ServiceManager, BackgroundServiceError> {
     let mut manager_access = ServiceManagerAccess::CONNECT;
     if create {
         manager_access |= ServiceManagerAccess::CREATE_SERVICE;

@@ -65,10 +65,7 @@ pub enum RegistryError {
     XdgMime,
     #[cfg(target_os = "linux")]
     #[error("Failed to set MIME type association for {type}: {error}")]
-    MimeSet {
-        r#type: String,
-        error: String,
-    },
+    MimeSet { r#type: String, error: String },
     #[cfg(target_os = "linux")]
     #[error("failed to query mime status")]
     XdgQueryFailed,
@@ -362,7 +359,11 @@ pub fn set_up_registry() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn register_custom_protocol(protocol: &str, name: &str, executable: &str) -> Result<(), RegistryError> {
+fn register_custom_protocol(
+    protocol: &str,
+    name: &str,
+    executable: &str,
+) -> Result<(), RegistryError> {
     if env::var("MAXIMA_PACKAGED").is_ok_and(|var| var == "1") {
         return Ok(());
     }
