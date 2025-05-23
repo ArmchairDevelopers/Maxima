@@ -1,3 +1,8 @@
+use derive_getters::Getters;
+use lazy_static::lazy_static;
+use log::{debug, error, warn};
+use quick_xml::DeError;
+use regex::Regex;
 use std::{
     io::{ErrorKind, Read, Write},
     net::TcpStream,
@@ -5,14 +10,8 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-
-use anyhow::{bail, Result};
-
-use derive_getters::Getters;
-use lazy_static::lazy_static;
-use log::{debug, error, warn};
-use regex::Regex;
 use sysinfo::{Pid, PidExt, ProcessExt, System, SystemExt};
+use thiserror::Error;
 use tokio::sync::{MutexGuard, RwLock};
 
 use super::{
@@ -46,12 +45,31 @@ use crate::{
     core::{
         auth::storage::TokenError, launch::ActiveGameContext, LockedMaxima, Maxima, MaximaEvent,
     },
-    lsx::types::LSXRequestType,
+    lsx::{request::LSXRequestError, types::LSXRequestType},
     util::{
         native::NativeError,
         simple_crypto::{simple_decrypt, simple_encrypt},
     },
 };
+
+#[derive(Error, Debug)]
+pub enum LSXConnectionError {
+    #[error(transparent)]
+    Xml(#[from] DeError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Request(#[from] LSXRequestError),
+    #[error(transparent)]
+    Native(#[from] NativeError),
+
+    #[error("connection closed")]
+    Closed,
+    #[error("there is no active game context, LSX connection cannot be established")]
+    GameContext,
+    #[error("internal error in LSX connection: {0}")]
+    Internal(ErrorKind),
+}
 
 const CORE_SENDER: &str = "EALS";
 
@@ -115,7 +133,7 @@ impl ConnectionState {
         self.maxima().await.access_token().await
     }
 
-    pub fn queue_message(&mut self, message: LSX) -> Result<()> {
+    pub fn queue_message(&mut self, message: LSX) -> Result<(), LSXConnectionError> {
         let mut str = quick_xml::se::to_string(&message)?;
         debug!("Queuing LSX Message: {}", str);
 
@@ -165,7 +183,7 @@ pub fn get_os_pid(context: &ActiveGameContext) -> Result<u32, NativeError> {
 }
 
 #[cfg(target_os = "windows")]
-pub async fn get_wine_pid(_launch_id: &str, _name: &str) -> Result<u32> {
+pub async fn get_wine_pid(_launch_id: &str, _name: &str) -> Result<u32, NativeError> {
     Ok(0)
 }
 
@@ -183,7 +201,10 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub async fn new(maxima_arc: LockedMaxima, stream: TcpStream) -> Result<Self> {
+    pub async fn new(
+        maxima_arc: LockedMaxima,
+        stream: TcpStream,
+    ) -> Result<Self, LSXConnectionError> {
         stream.set_nodelay(true)?;
         stream.set_nonblocking(true)?;
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
@@ -192,7 +213,7 @@ impl Connection {
         let playing = maxima.playing();
         if playing.is_none() {
             stream.shutdown(std::net::Shutdown::Both)?;
-            bail!("There is no active game context, LSX connection cannot be established");
+            return Err(LSXConnectionError::GameContext);
         }
 
         let context = playing.as_ref().unwrap();
@@ -254,7 +275,7 @@ impl Connection {
 
     // Initialization
 
-    pub async fn send_challenge(&mut self) -> Result<()> {
+    pub async fn send_challenge(&mut self) -> Result<(), LSXConnectionError> {
         let challenge = create_lsx_message(LSXMessageType::Event(LSXEvent {
             sender: CORE_SENDER.to_string(),
             value: LSXEventType::Challenge(LSXChallenge {
@@ -268,12 +289,12 @@ impl Connection {
         Ok(())
     }
 
-    pub async fn listen(&mut self) -> Result<()> {
+    pub async fn listen(&mut self) -> Result<(), LSXConnectionError> {
         let mut buffer = [0; 1024 * 8];
 
         let n = match self.stream.read(&mut buffer) {
             Ok(n) if n == 0 => {
-                bail!("Connection closed");
+                return Err(LSXConnectionError::Closed);
             }
             Ok(n) => n,
             Err(err) => {
@@ -281,8 +302,7 @@ impl Connection {
                 if kind == ErrorKind::WouldBlock {
                     return Ok(());
                 }
-
-                bail!("Internal error in LSX connection: {}", kind);
+                return Err(LSXConnectionError::Internal(kind));
             }
         };
 
@@ -306,7 +326,7 @@ impl Connection {
         Ok(())
     }
 
-    pub async fn process_queue(&mut self) -> Result<()> {
+    pub async fn process_queue(&mut self) -> Result<(), LSXConnectionError> {
         let mut state = self.state.write().await;
         for message in &state.queued_messages {
             if let Err(err) = self.stream.write(message.as_bytes()) {
@@ -324,7 +344,7 @@ impl Connection {
 
     // Message Processing
 
-    async fn process_message(&mut self, message: &str) -> Result<()> {
+    async fn process_message(&mut self, message: &str) -> Result<(), LSXConnectionError> {
         debug!("Received LSX Message: {}", message);
 
         let mut message = message.to_string();
@@ -333,7 +353,8 @@ impl Connection {
 
         let state = self.state.clone();
         tokio::spawn(async move {
-            let reply: Result<Option<LSXMessageType>> = match lsx_message.value {
+            let reply: Result<Option<LSXMessageType>, LSXConnectionError> = match lsx_message.value
+            {
                 LSXMessageType::Event(msg) => Connection::process_event_message(&state, msg).await,
                 LSXMessageType::Request(msg) => {
                     Connection::process_request_message(&state, msg).await
@@ -372,14 +393,14 @@ impl Connection {
     async fn process_event_message(
         _: &LockedConnectionState,
         _: LSXEvent,
-    ) -> Result<Option<LSXMessageType>> {
+    ) -> Result<Option<LSXMessageType>, LSXConnectionError> {
         Ok(None)
     }
 
     async fn process_request_message(
         state: &LockedConnectionState,
         message: LSXRequest,
-    ) -> Result<Option<LSXMessageType>> {
+    ) -> Result<Option<LSXMessageType>, LSXConnectionError> {
         {
             let pid = *state.read().await.pid();
             state

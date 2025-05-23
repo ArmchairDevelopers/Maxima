@@ -88,6 +88,9 @@ pub enum NativeError {
     #[error("could not find PID pattern")]
     PidPattern,
     #[cfg(target_os = "windows")]
+    #[error("failed to elevate process")]
+    Elevation,
+    #[cfg(target_os = "windows")]
     #[error("could not find window")]
     CantFindWindow,
     #[cfg(target_os = "windows")]
@@ -177,7 +180,7 @@ pub fn module_path() -> Result<PathBuf, NativeError> {
 
     // Convert buffer to a Rust String
     let os_string = OsString::from_wide(&buffer[0..length as usize]);
-    os_string.to_string_lossy().into_owned().into()
+    Ok(os_string.to_string_lossy().into_owned().into())
 }
 
 #[cfg(target_os = "linux")]

@@ -1,4 +1,3 @@
-use anyhow::{bail, Result};
 use base64::{engine::general_purpose, Engine};
 use lazy_static::lazy_static;
 use log::debug;

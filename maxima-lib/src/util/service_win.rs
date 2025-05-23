@@ -1,5 +1,5 @@
 use anyhow::{bail, Result};
-use log::{info, debug};
+use log::{debug, info};
 use std::ffi::{CString, OsStr, OsString};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -20,7 +20,7 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use is_elevated::is_elevated;
 
-use super::native::module_path;
+use super::native::{module_path, NativeError};
 use super::registry::launch_bootstrap;
 
 pub const SERVICE_NAME: &str = "MaximaBackgroundService";
@@ -45,14 +45,16 @@ pub fn register_service() -> Result<()> {
     // Update the existing service, if it exists
     let existing_service = service_manager.open_service(
         OsString::from(SERVICE_NAME),
-        ServiceAccess::START | ServiceAccess::STOP |
-        ServiceAccess::CHANGE_CONFIG | ServiceAccess::QUERY_STATUS,
+        ServiceAccess::START
+            | ServiceAccess::STOP
+            | ServiceAccess::CHANGE_CONFIG
+            | ServiceAccess::QUERY_STATUS,
     );
 
     if existing_service.is_ok() {
         info!("Updating existing service...");
         let service = existing_service.unwrap();
-        
+
         let state = service.query_status()?.current_state;
         if state == ServiceState::Running {
             let result = service.stop();
@@ -298,6 +300,6 @@ fn service_manager(create: bool) -> Result<ServiceManager> {
     )?)
 }
 
-fn service_path() -> Result<PathBuf> {
-    Ok(module_path().with_file_name("maxima-service.exe"))
+fn service_path() -> Result<PathBuf, NativeError> {
+    Ok(module_path()?.with_file_name("maxima-service.exe"))
 }

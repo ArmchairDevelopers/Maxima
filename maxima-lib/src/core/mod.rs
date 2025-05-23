@@ -35,7 +35,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{bail, Result};
 use cloudsync::{CloudSyncClient, CloudSyncLockMode};
 use derive_builder::Builder;
 use derive_getters::Getters;

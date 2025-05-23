@@ -1,12 +1,30 @@
-use anyhow::{bail, Result};
 use dll_syringe::{process::OwnedProcess, Syringe};
 use log::debug;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
+use crate::util::native::NativeError;
+use crate::util::registry::{set_up_registry, RegistryError};
 use is_elevated::is_elevated;
 
-use crate::util::registry::set_up_registry;
+use thiserror::Error;
+#[cfg(target_os = "windows")]
+#[derive(Error, Debug)]
+pub enum BackgroundServiceError {
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Reqwest(#[from] reqwest::Error),
+    #[error(transparent)]
+    Registry(#[from] RegistryError),
+
+    #[error("request failed: `{0}`")]
+    Request(String),
+}
 
 pub const BACKGROUND_SERVICE_PORT: u16 = 13021;
 
@@ -16,7 +34,7 @@ pub struct ServiceLibraryInjectionRequest {
     pub path: String,
 }
 
-pub async fn request_library_injection(pid: u32, path: &str) -> Result<()> {
+pub async fn request_library_injection(pid: u32, path: &str) -> Result<(), BackgroundServiceError> {
     debug!("Injecting {}", path);
 
     if is_elevated() {
@@ -41,13 +59,13 @@ pub async fn request_library_injection(pid: u32, path: &str) -> Result<()> {
         .send()
         .await?;
     if res.status() != StatusCode::OK {
-        bail!("Background service request failed: {}", res.text().await?);
+        return Err(BackgroundServiceError::Request(res.text().await?));
     }
 
     Ok(())
 }
 
-pub async fn request_registry_setup() -> Result<()> {
+pub async fn request_registry_setup() -> Result<(), BackgroundServiceError> {
     if is_elevated() {
         set_up_registry()?;
         return Ok(());

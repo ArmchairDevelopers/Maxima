@@ -1,8 +1,8 @@
 #[cfg(windows)]
 extern crate winapi;
 
-use anyhow::{bail, Result};
 use std::path::PathBuf;
+use thiserror::Error;
 
 #[cfg(windows)]
 use std::ptr;
@@ -44,27 +44,44 @@ pub const REG_ARCH_PATH: &str = "SOFTWARE";
 
 pub const REG_EAX32_PATH: &str = "SOFTWARE\\Electronic Arts\\EA Desktop";
 
+#[derive(Error, Debug)]
+pub enum RegistryError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Native(#[from] NativeError),
+
+    #[error("key not found")]
+    Key,
+    #[error("install key is invalid")]
+    InvalidInstallKey,
+    #[error("invalid stored client path")]
+    InvalidStoredClientPath,
+    #[error("invalid qrc protocol")]
+    InvalidQrcProtocol,
+}
+
 #[cfg(windows)]
-pub fn check_registry_validity() -> Result<()> {
+pub fn check_registry_validity() -> Result<(), RegistryError> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let origin = hklm.open_subkey(format!("{}\\Origin", REG_ARCH_PATH))?;
 
     let path: String = origin.get_value("ClientPath")?;
     let valid = path == bootstrap_path()?.to_str().unwrap();
     if !valid {
-        bail!("Invalid stored client path");
+        return Err(RegistryError::InvalidStoredClientPath);
     }
 
     let eax32 = hklm.open_subkey(REG_EAX32_PATH)?;
     let install_succesful: String = eax32.get_value("InstallSuccessful")?;
     if install_succesful != "true" {
-        bail!("Install key is invalid");
+        return Err(RegistryError::InvalidInstallKey);
     }
 
     let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
     let qrc = hkcr.open_subkey("qrc");
     if qrc.is_err() {
-        bail!("Invalid qrc protocol");
+        return Err(RegistryError::InvalidQrcProtocol);
     }
 
     Ok(())
@@ -188,7 +205,7 @@ pub async fn parse_partial_registry_path(key: &str) -> PathBuf {
 }
 
 #[cfg(windows)]
-pub fn read_game_path(name: &str) -> Result<PathBuf> {
+pub fn read_game_path(name: &str) -> Result<PathBuf, RegistryError> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
 
     dbg!(name);
@@ -199,7 +216,7 @@ pub fn read_game_path(name: &str) -> Result<PathBuf> {
     }
 
     if key.is_err() {
-        bail!("Failed to find game path!");
+        return Err(RegistryError::Key);
     }
 
     let path: String = key.unwrap().get_value("Install Dir")?;
@@ -208,11 +225,14 @@ pub fn read_game_path(name: &str) -> Result<PathBuf> {
 
 #[cfg(windows)]
 pub fn bootstrap_path() -> std::result::Result<PathBuf, NativeError> {
-    module_path()?.parent()?.join("maxima-bootstrap.exe")
+    Ok(module_path()?
+        .parent()
+        .ok_or(NativeError::MissingParent)?
+        .join("maxima-bootstrap.exe"))
 }
 
 #[cfg(windows)]
-pub fn launch_bootstrap() -> Result<()> {
+pub fn launch_bootstrap() -> Result<(), NativeError> {
     let path = bootstrap_path()?;
 
     let verb = "runas";
@@ -237,7 +257,7 @@ pub fn launch_bootstrap() -> Result<()> {
 
         let err = GetLastError();
         if err == ERROR_CANCELLED {
-            bail!("Failed to elevate process");
+            return Err(NativeError::Elevation);
         }
     }
 
@@ -245,12 +265,15 @@ pub fn launch_bootstrap() -> Result<()> {
 }
 
 #[cfg(windows)]
-pub fn set_up_registry() -> Result<()> {
+pub fn set_up_registry() -> Result<(), RegistryError> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let (origin, _) =
         hklm.create_subkey_with_flags(format!("{}\\Origin", REG_ARCH_PATH), KEY_WRITE)?;
 
-    let bootstrap_path = &bootstrap_path()?.to_str()?.to_string();
+    let bootstrap_path = &bootstrap_path()?
+        .to_str()
+        .ok_or(NativeError::Stringify)?
+        .to_string();
     origin.set_value("ClientPath", bootstrap_path)?;
 
     let (eax_32, _) = hklm.create_subkey_with_flags(REG_EAX32_PATH, KEY_WRITE)?;
@@ -272,7 +295,11 @@ pub fn set_up_registry() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn register_custom_protocol(protocol: &str, name: &str, executable: &str) -> Result<()> {
+fn register_custom_protocol(
+    protocol: &str,
+    name: &str,
+    executable: &str,
+) -> Result<(), RegistryError> {
     let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
     let (protocol, _) = hkcr.create_subkey_with_flags(protocol, KEY_WRITE)?;
 
