@@ -25,7 +25,6 @@ serde = { version = "1.0.164", features = ["derive"] }
 serde_json = "1.0.97"
 quick-xml = { version = "0.30.0", features = ["serialize"] }
 paste = "1.0.12"
-anyhow = "1.0.71"
 hex = "0.4.3"
 lazy_static = "1.4.0"
 reqwest = { version = "0.11.18", features = ["stream", "rustls-tls", "gzip", "json"], default-features = false }

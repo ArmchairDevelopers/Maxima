@@ -243,7 +243,7 @@ impl HardwareInfo {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn new(version: u32) -> anyhow::Result<Self> {
+    pub fn new(version: u32) -> Self {
         use std::process::Command;
 
         use smbioslib::{
@@ -311,7 +311,7 @@ impl HardwareInfo {
         let cpu_details = Self::get_cpu_details();
         let hostname = gethostname().to_string_lossy().to_string();
 
-        Ok(Self {
+        Self {
             version,
             bios_manufacturer,
             bios_sn,
@@ -324,7 +324,7 @@ impl HardwareInfo {
             volume_sn: String::from("43000000"),
             mac,
             cpu_details,
-        })
+        }
     }
 
     pub fn get_gpu_id(&self) -> u32 {

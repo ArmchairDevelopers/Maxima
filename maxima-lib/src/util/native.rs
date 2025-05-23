@@ -138,7 +138,7 @@ pub fn get_hwnd() -> Result<HWND, NativeError> {
 }
 
 #[cfg(windows)]
-pub fn take_foreground_focus() -> anyhow::Result<()> {
+pub fn take_foreground_focus() -> Result<(), NativeError> {
     unsafe {
         EnumWindows(Some(enum_windows_proc), 0);
     }
@@ -147,7 +147,7 @@ pub fn take_foreground_focus() -> anyhow::Result<()> {
 }
 
 #[cfg(unix)]
-pub fn take_foreground_focus() -> anyhow::Result<()> {
+pub fn take_foreground_focus() -> Result<(), NativeError> {
     // TODO
     Ok(())
 }
