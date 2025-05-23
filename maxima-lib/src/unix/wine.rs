@@ -8,7 +8,6 @@ use std::{
     process::{ExitStatus, Stdio},
 };
 
-use anyhow::{bail, Context, Result};
 use flate2::read::GzDecoder;
 use lazy_static::lazy_static;
 use log::{info, warn};

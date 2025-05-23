@@ -59,6 +59,22 @@ pub enum RegistryError {
     InvalidStoredClientPath,
     #[error("invalid qrc protocol")]
     InvalidQrcProtocol,
+
+    #[cfg(target_os = "linux")]
+    #[error("xdg-mime command is not available. Please install xdg-utils")]
+    XdgMime,
+    #[cfg(target_os = "linux")]
+    #[error("Failed to set MIME type association for {type}: {error}")]
+    MimeSet {
+        r#type: String,
+        error: String,
+    },
+    #[cfg(target_os = "linux")]
+    #[error("failed to query mime status")]
+    XdgQueryFailed,
+    #[cfg(target_os = "linux")]
+    #[error("QRC protocol is not registered")]
+    QrcUnregistered,
 }
 
 #[cfg(windows)]
@@ -313,7 +329,7 @@ fn register_custom_protocol(
 }
 
 #[cfg(target_os = "linux")]
-pub fn set_up_registry() -> Result<()> {
+pub fn set_up_registry() -> Result<(), RegistryError> {
     let bootstrap_path = &bootstrap_path()?
         .to_str()
         .ok_or(NativeError::Stringify)?
@@ -346,7 +362,7 @@ pub fn set_up_registry() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn register_custom_protocol(protocol: &str, name: &str, executable: &str) -> Result<()> {
+fn register_custom_protocol(protocol: &str, name: &str, executable: &str) -> Result<(), RegistryError> {
     if env::var("MAXIMA_PACKAGED").is_ok_and(|var| var == "1") {
         return Ok(());
     }
@@ -385,12 +401,12 @@ fn register_custom_protocol(protocol: &str, name: &str, executable: &str) -> Res
 }
 
 #[cfg(target_os = "linux")]
-fn set_mime_type(mime_type: &str, desktop_file_path: &str) -> Result<()> {
+fn set_mime_type(mime_type: &str, desktop_file_path: &str) -> Result<(), RegistryError> {
     use std::process::Command;
 
     let xdg_mime_check = Command::new("xdg-mime").arg("--version").output();
     if xdg_mime_check.is_err() {
-        bail!("xdg-mime command is not available. Please install xdg-utils.");
+        return Err(RegistryError::XdgMime);
     }
 
     let output = Command::new("xdg-mime")
@@ -400,42 +416,40 @@ fn set_mime_type(mime_type: &str, desktop_file_path: &str) -> Result<()> {
         .output()?;
 
     if !output.status.success() {
-        bail!(
-            "Failed to set MIME type association for {}: {}",
-            mime_type,
-            String::from_utf8_lossy(&output.stderr)
-        );
+        return Err(RegistryError::MimeSet {
+            r#type: mime_type.to_string(),
+            error: String::from_utf8_lossy(&output.stderr).to_string(),
+        });
     }
 
     Ok(())
 }
 
 #[cfg(unix)]
-pub fn check_registry_validity() -> Result<()> {
+pub fn check_registry_validity() -> Result<(), RegistryError> {
     if env::var("MAXIMA_DISABLE_QRC").is_ok() {
         return Ok(());
     }
 
     if !verify_protocol_handler("qrc")? {
-        bail!("Protocol is not registered");
+        return Err(RegistryError::QrcUnregistered);
     }
 
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn verify_protocol_handler(protocol: &str) -> Result<bool> {
+fn verify_protocol_handler(protocol: &str) -> Result<bool, RegistryError> {
     use std::process::Command;
 
     let output = Command::new("xdg-mime")
         .arg("query")
         .arg("default")
         .arg(format!("x-scheme-handler/{}", protocol))
-        .output()
-        .expect("Failed to execute xdg-mime");
+        .output()?;
 
     if !output.status.success() {
-        bail!("Failed to query mime status");
+        return Err(RegistryError::XdgQueryFailed);
     }
 
     let output_str = String::from_utf8_lossy(&output.stdout);
@@ -460,7 +474,7 @@ fn verify_protocol_handler(protocol: &str) -> Result<bool> {
 }
 
 #[cfg(unix)]
-pub fn read_game_path(_name: &str) -> Result<PathBuf> {
+pub fn read_game_path(_name: &str) -> Result<PathBuf, RegistryError> {
     todo!("Cannot read game path on unix");
 }
 
@@ -486,6 +500,6 @@ pub fn bootstrap_path() -> PathBuf {
 }
 
 #[cfg(unix)]
-pub fn launch_bootstrap() -> Result<()> {
+pub fn launch_bootstrap() -> Result<(), RegistryError> {
     todo!()
 }
