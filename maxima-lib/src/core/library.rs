@@ -1,11 +1,5 @@
 use std::{collections::HashMap, path::PathBuf};
 
-#[cfg(unix)]
-use crate::unix::fs::case_insensitive_path;
-use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
-use derive_getters::Getters;
-use thiserror::Error;
-
 use super::{
     auth::storage::LockedAuthStorage,
     locale::Locale,
@@ -18,6 +12,12 @@ use super::{
         SERVICE_REQUEST_GETLEGACYCATALOGDEFS, SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
     },
 };
+#[cfg(unix)]
+use crate::unix::fs::case_insensitive_path;
+use crate::util::native::NativeError;
+use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
+use derive_getters::Getters;
+use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum LibraryError {
@@ -27,6 +27,8 @@ pub enum LibraryError {
     ServiceGetPreloadedOwnedGamesRequestBuilderError(
         #[from] ServiceGetPreloadedOwnedGamesRequestBuilderError,
     ),
+    #[error(transparent)]
+    Native(#[from] NativeError),
 
     #[error("no manifest found")]
     NoManifest,
@@ -67,30 +69,22 @@ impl OwnedOffer {
     }
 
     pub async fn execute_path(&self, trial: bool) -> Result<PathBuf, LibraryError> {
-        let manifest = self.local_manifest().await;
-        if manifest.is_none() {
-            return Err(LibraryError::NoManifest);
-        }
-
-        let path = if let Some(path) = manifest.unwrap().execute_path(trial) {
-            path
-        } else if !self
-            .offer
-            .execute_path_override()
-            .as_ref()
-            .unwrap()
-            .is_empty()
-        {
-            parse_registry_path(&self.offer.execute_path_override().as_ref().unwrap())
-                .await
-                .to_str()
-                .unwrap()
-                .to_owned()
-        } else {
-            return Err(LibraryError::NoPath);
+        let manifest = match self.local_manifest().await {
+            Some(manifest) => manifest,
+            None => return Err(LibraryError::NoManifest),
         };
 
-        Ok(parse_registry_path(&path).await)
+        let path = if let Some(path) = manifest.execute_path(trial) {
+            &Some(path)
+        } else {
+            self.offer.execute_path_override()
+        };
+
+        if let Some(path) = path {
+            Ok(parse_registry_path(path).await)
+        } else {
+            Err(LibraryError::NoPath)
+        }
     }
 
     pub async fn installed_version(&self) -> Result<String, LibraryError> {
@@ -98,15 +92,15 @@ impl OwnedOffer {
             return Err(LibraryError::NotInstalled);
         }
 
-        let manifest = self.local_manifest().await;
-        if manifest.is_none() {
-            return Err(LibraryError::NoManifest);
-        }
+        let manifest = match self.local_manifest().await {
+            Some(manifest) => manifest,
+            None => return Err(LibraryError::NoManifest),
+        };
 
-        if let Some(version) = manifest.unwrap().version() {
+        if let Some(version) = manifest.version() {
             Ok(version)
         } else {
-            return Err(LibraryError::NoVersion);
+            Err(LibraryError::NoVersion)
         }
     }
 

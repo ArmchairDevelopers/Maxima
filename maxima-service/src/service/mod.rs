@@ -21,10 +21,10 @@ use windows_service::{
     service_dispatcher,
 };
 
-use maxima::core::background_service::{ServiceLibraryInjectionRequest, BACKGROUND_SERVICE_PORT};
-
 use crate::service::error::ServiceError;
 use crate::service::hash::get_sha256_hash_of_pid;
+use maxima::core::background_service::{ServiceLibraryInjectionRequest, BACKGROUND_SERVICE_PORT};
+use maxima::util::native::NativeError;
 
 mod error;
 mod hash;
@@ -83,9 +83,8 @@ fn bootstrap_service(_arguments: Vec<OsString>) -> windows_service::Result<()> {
 #[get("/set_up_registry")]
 async fn req_set_up_registry() -> impl Responder {
     info!("Setting up registry");
-    let result = set_up_registry();
-    if result.is_err() {
-        return format!("Error: {}", result.err().unwrap());
+    if let Err(err) = set_up_registry() {
+        return format!("Error: {}", err);
     }
 
     format!("Done")
@@ -101,15 +100,12 @@ async fn req_inject_library(body: web::Bytes) -> Result<HttpResponse, ServiceErr
     let req: ServiceLibraryInjectionRequest = serde_json::from_slice(&body)?;
     let process = OwnedProcess::from_pid(req.pid)?;
 
-    let hash_result = get_sha256_hash_of_pid(req.pid);
-    if hash_result.is_err() {
-        return Err(ServiceError::InternalError);
-    }
+    let hash_result = get_sha256_hash_of_pid(req.pid).unwrap_or(Err(ServiceError::InternalError)?);
 
     // Ensure we're only injecting into STAR WARS Battlefront 2. Ideally we would check
     // the hash of the dll as well, but there isn't a great way to do that since there
     // are multiple release channels and dev builds.
-    if hex::encode(hash_result.unwrap())
+    if hex::encode(hash_result)
         != "7880e40d79e981b064baaf06f10785601222c6e227a656b70112c24b1f82e2ce"
     {
         warn!("Attempted to inject into invalid process!");
@@ -124,7 +120,7 @@ async fn req_inject_library(body: web::Bytes) -> Result<HttpResponse, ServiceErr
 
 fn run_service(shutdown_rx: Receiver<()>) -> Result<()> {
     let log_path = Path::new("C:/ProgramData/Maxima/Logs/MaximaBackgroundService.log");
-    std::fs::create_dir_all(log_path.parent().unwrap())?;
+    std::fs::create_dir_all(log_path.parent().ok_or(NativeError::Parent)?)?;
     let log_file = File::create(log_path)?;
 
     structured_logger::Builder::new()

@@ -224,8 +224,8 @@ impl ServiceLayerClient {
 
         let result = serde_json::from_str::<Value>(text.as_str())?;
         let errors = result.get("errors");
-        if errors.is_some() {
-            let errors = errors.unwrap().as_array().unwrap();
+        if let Some(errors) = errors {
+            let errors = errors.as_array().unwrap();
             let error = if let Value::Object(o) = &errors[0] {
                 o
             } else {
@@ -254,7 +254,7 @@ impl ServiceLayerClient {
             .unwrap()
             .to_owned();
 
-        Ok(serde_json::from_value::<R>(data).unwrap())
+        Ok(serde_json::from_value::<R>(data)?)
     }
 }
 

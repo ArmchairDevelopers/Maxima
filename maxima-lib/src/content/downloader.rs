@@ -14,7 +14,10 @@ use crate::{
         zip::{CompressionType, ZipFile, ZipFileEntry},
         zlib::{restore_zlib_state, write_zlib_state},
     },
-    util::{hash::hash_file_crc32, native::maxima_dir},
+    util::{
+        hash::hash_file_crc32,
+        native::{maxima_dir, NativeError},
+    },
 };
 use async_compression::tokio::write::DeflateDecoder;
 use async_trait::async_trait;
@@ -34,15 +37,11 @@ use tokio::{
 };
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 
-fn zstate_path(id: &str, path: &str) -> PathBuf {
-    let mut path = maxima_dir()
-        .unwrap()
-        .join("temp/downloader")
-        .join(id)
-        .join(path);
+fn zstate_path(id: &str, path: &str) -> Result<PathBuf, NativeError> {
+    let mut path = maxima_dir()?.join("temp/downloader").join(id).join(path);
     path.set_extension("eazstate");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    path
+    std::fs::create_dir_all(path.parent().ok_or(NativeError::Parent)?)?;
+    Ok(path)
 }
 
 #[async_trait]
@@ -180,7 +179,7 @@ impl<'a> AsyncWriterWrapper<'a> {
             zlib_state_file: std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
-                .open(zstate_path(&id, &path))
+                .open(zstate_path(&id, &path).unwrap())
                 .unwrap(),
             decoder,
             inner,
@@ -486,8 +485,8 @@ impl ZipDownloader {
         let file_path = self.path.join(entry.name());
 
         if !file_path.exists() {
-            if !file_path.parent().unwrap().exists() {
-                create_dir_all(&file_path.parent().unwrap()).await?;
+            if !file_path.parent().ok_or(NativeError::Parent)?.exists() {
+                create_dir_all(&file_path.parent().ok_or(NativeError::Parent)?).await?;
             }
 
             if entry.name().ends_with("/") && !file_path.exists() {
@@ -540,12 +539,12 @@ impl ZipDownloader {
         };
 
         if state == EntryDownloadState::Resumable {
-            let state_file = zstate_path(&self.id, &entry.name());
+            let state_file = zstate_path(&self.id, &entry.name())?;
             if state_file.exists() {
                 let mut buf = Bytes::from(tokio::fs::read(state_file).await?);
                 decoder.restore_state(&mut buf);
             } else {
-                tokio::fs::create_dir_all(state_file.parent().unwrap()).await?;
+                tokio::fs::create_dir_all(state_file.parent().ok_or(NativeError::Parent)?).await?;
             }
         }
 

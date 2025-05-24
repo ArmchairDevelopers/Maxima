@@ -1,6 +1,10 @@
-use super::{endpoints::API_CLOUDSYNC, library::OwnedOffer};
-use crate::core::auth::storage::{AuthError, LockedAuthStorage, TokenError};
-use crate::core::launch::LaunchMode;
+use super::{
+    auth::storage::{AuthError, LockedAuthStorage, TokenError},
+    endpoints::API_CLOUDSYNC,
+    launch::LaunchMode,
+    library::OwnedOffer,
+};
+use crate::util::native::NativeError;
 use derive_getters::Getters;
 use futures::StreamExt;
 use glob::{GlobError, PatternError};
@@ -39,6 +43,8 @@ pub enum CloudSyncError {
     ToStr(#[from] ToStrError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Native(#[from] NativeError),
 
     #[error("failed to acquire {0:?}")]
     LockAcquire(CloudSyncLockMode),
@@ -78,39 +84,38 @@ async fn acquire_auth(auth: &LockedAuthStorage) -> Result<(String, String), Clou
 }
 
 #[cfg(windows)]
-fn home_dir() -> PathBuf {
-    PathBuf::from(match std::env::var_os("USERPROFILE") {
-        Some(user_profile) => user_profile,
-        None => "C:\\Users\\Public".into(),
-    })
+fn home_dir() -> Result<PathBuf, NativeError> {
+    Ok(PathBuf::from(
+        std::env::var_os("USERPROFILE").unwrap_or_else(|| "C:\\Users\\Public".into()),
+    ))
 }
 
 #[cfg(unix)]
-fn home_dir() -> PathBuf {
+fn home_dir() -> Result<PathBuf, NativeError> {
     use crate::unix::wine::wine_prefix_dir;
-    wine_prefix_dir().unwrap().join("drive_c/users/steamuser")
+    Ok(wine_prefix_dir()?.join("drive_c/users/steamuser"))
 }
 
-fn substitute_paths<P: AsRef<str>>(path: P) -> PathBuf {
+fn substitute_paths<P: AsRef<str>>(path: P) -> Result<PathBuf, NativeError> {
     let mut result = PathBuf::new();
     let path_str = path.as_ref();
 
     if path_str.contains("%Documents%") {
-        let path = home_dir().join("Documents");
+        let path = home_dir()?.join("Documents");
         result.push(path_str.replace("%Documents%", path.to_str().unwrap_or_default()));
     } else if path_str.contains("%SavedGames%") {
-        let path = home_dir().join("Saved Games");
+        let path = home_dir()?.join("Saved Games");
         result.push(path_str.replace("%SavedGames%", path.to_str().unwrap_or_default()));
     } else {
         result.push(path_str);
     }
 
-    result
+    Ok(result)
 }
 
-fn unsubstitute_paths<P: AsRef<Path>>(path: P) -> String {
+fn unsubstitute_paths<P: AsRef<Path>>(path: P) -> Result<String, NativeError> {
     let path = path.as_ref();
-    let home = home_dir();
+    let home = home_dir()?;
 
     let documents_path = home.join("Documents");
     let saved_games_path = home.join("Saved Games");
@@ -118,14 +123,14 @@ fn unsubstitute_paths<P: AsRef<Path>>(path: P) -> String {
     let path_str = path.to_str().unwrap_or_default().to_string();
 
     if path_str.contains(documents_path.to_str().unwrap_or_default()) {
-        path_str.replace(documents_path.to_str().unwrap_or_default(), "%Documents%")
+        Ok(path_str.replace(documents_path.to_str().unwrap_or_default(), "%Documents%"))
     } else if path_str.contains(saved_games_path.to_str().unwrap_or_default()) {
-        path_str.replace(
+        Ok(path_str.replace(
             saved_games_path.to_str().unwrap_or_default(),
             "%SavedGames%",
-        )
+        ))
     } else {
-        path_str
+        Ok(path_str)
     }
 }
 
@@ -137,7 +142,7 @@ async fn calc_file_md5(file: File) -> Result<String, CloudSyncError> {
     let mut context = md5::Context::new();
 
     loop {
-        let part = buf.fill_buf().await.unwrap();
+        let part = buf.fill_buf().await?;
         if part.is_empty() {
             break;
         }
@@ -185,14 +190,11 @@ impl<'a> CloudSyncLock<'a> {
                 None
             };
 
-            if manifest.is_none() {
-                manifest = Some(CloudSyncManifest {
-                    attr_xmlns: String::new(),
-                    file: Vec::new(),
-                });
-            }
+            let mut manifest = manifest.unwrap_or_else(|| CloudSyncManifest {
+                attr_xmlns: String::new(),
+                file: Vec::new(),
+            });
 
-            let mut manifest = manifest.unwrap();
             manifest.attr_xmlns = "http://origin.com/cloudsaves/manifest".to_owned();
             manifest
         };
@@ -239,7 +241,7 @@ impl<'a> CloudSyncLock<'a> {
         let mut paths = HashMap::new();
         for i in 0..self.manifest.file.len() {
             let local_path = &self.manifest.file[i].local_name;
-            let path = substitute_paths(local_path);
+            let path = substitute_paths(local_path)?;
 
             let file = OpenOptions::new().read(true).open(path.clone()).await;
 
@@ -296,7 +298,7 @@ impl<'a> CloudSyncLock<'a> {
                 path, self.manifest.file[i].attr_size
             );
 
-            tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+            tokio::fs::create_dir_all(path.parent().ok_or(NativeError::Parent)?).await?;
             let mut file = OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -353,7 +355,7 @@ impl<'a> CloudSyncLock<'a> {
                 continue;
             }
 
-            let name = unsubstitute_paths(&path);
+            let name = unsubstitute_paths(&path)?;
             let write_data = WriteData::File(name, file, md5);
 
             auth_reqs.request.push(CloudSyncRequest {
@@ -474,8 +476,8 @@ impl CloudSyncClient {
         if let Some(config) = offer.offer().cloud_save_configuration_override() {
             let criteria: CloudSyncSaveFileCriteria = quick_xml::de::from_str(config)?;
             for include in criteria.include {
-                let path = substitute_paths(include.value);
-                let paths = glob::glob(path.to_str().unwrap())?;
+                let path = substitute_paths(include.value)?;
+                let paths = glob::glob(path.to_str().ok_or(NativeError::Stringify)?)?;
                 for path in paths {
                     let path = path?;
                     if path.is_dir() {

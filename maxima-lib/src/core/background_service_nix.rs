@@ -37,7 +37,7 @@ pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeErro
     let output = run_wine_command(
         module_path()?
             .parent()
-            .ok_or(NativeError::MissingParent)?
+            .ok_or(NativeError::Parent)?
             .join("wine-helper.exe")
             .to_str()
             .ok_or(NativeError::Stringify)?,
@@ -73,7 +73,7 @@ pub async fn request_library_injection(pid: u32, path: &str) -> Result<(), Nativ
     run_wine_command(
         module_path()?
             .parent()
-            .ok_or(NativeError::MissingParent)?
+            .ok_or(NativeError::Parent)?
             .join("wine-helper.exe")
             .to_str()
             .ok_or(NativeError::Stringify)?,

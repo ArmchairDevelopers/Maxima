@@ -76,6 +76,8 @@ pub enum DownloaderError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Download(#[from] DownloadError),
+    #[error(transparent)]
+    Native(#[from] NativeError),
 
     #[error("path is not absolute")]
     PathNotAbsolute,

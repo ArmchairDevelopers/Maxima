@@ -62,6 +62,10 @@ pub enum AuthError {
     NoToken,
     #[error("failed to find auth code")]
     NoAuthCode,
+    #[error("could not find header `{0}`")]
+    Header(String),
+    #[error("missing query")]
+    Query,
     #[error("invalid redirect or chain `{0:?}`")]
     InvalidRedirect(Option<String>),
 }
@@ -231,12 +235,11 @@ impl AuthStorage {
         }
 
         let data = fs::read_to_string(file)?;
-        let result = toml::from_str(&data);
-        if result.is_err() {
-            return Ok(Arc::new(Mutex::new(Self::default())));
-        }
+        let mut storage: AuthStorage = toml::from_str::<AuthStorage>(&data).unwrap_or_else(|err| {
+            log::error!("Failed to parse auth storage file: `{:?}`", err);
+            Self::default()
+        });
 
-        let mut storage: AuthStorage = result.unwrap();
         storage.can_save = true;
         Ok(Arc::new(Mutex::new(storage)))
     }
@@ -274,12 +277,12 @@ impl AuthStorage {
     }
 
     pub async fn access_token(&mut self) -> Result<Option<String>, TokenError> {
-        let current = self.current();
-        if current.is_none() {
-            return Ok(None);
-        }
+        let current = match self.current() {
+            Some(current) => current,
+            None => return Ok(None),
+        };
 
-        let access_token = current.unwrap().access_token().await?.to_owned();
+        let access_token = current.access_token().await?.to_owned();
         self.save_if_dirty()?;
 
         Ok(Some(access_token))

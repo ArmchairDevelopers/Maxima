@@ -80,7 +80,7 @@ pub fn check_registry_validity() -> Result<(), RegistryError> {
     let origin = hklm.open_subkey(format!("{}\\Origin", REG_ARCH_PATH))?;
 
     let path: String = origin.get_value("ClientPath")?;
-    let valid = path == bootstrap_path()?.to_str().unwrap();
+    let valid = path == bootstrap_path()?.to_str().ok_or(NativeError::Stringify)?;
     if !valid {
         return Err(RegistryError::InvalidStoredClientPath);
     }
@@ -176,12 +176,11 @@ pub async fn parse_registry_path(key: &str) -> PathBuf {
         .filter(|s| !s.is_empty());
 
     let path = if let (Some(first), Some(second)) = (parts.next(), parts.next()) {
-        let path = read_reg_key(first).await;
-        if path.is_none() {
-            return PathBuf::from(key.to_owned());
-        }
+        let path = match read_reg_key(first).await {
+            Some(path) => path.replace("\\", "/").replace("//", "/"),
+            None => return PathBuf::from(key.to_owned()),
+        };
 
-        let path = path.unwrap().replace("\\", "/").replace("//", "/");
         let second = second.replace("\\", "/");
         let second = second.strip_prefix("/").unwrap_or(&second);
 
@@ -201,12 +200,11 @@ pub async fn parse_partial_registry_path(key: &str) -> PathBuf {
         .filter(|s| !s.is_empty());
 
     let path = if let (Some(first), Some(_second)) = (parts.next(), parts.next()) {
-        let path = read_reg_key(first).await;
-        if path.is_none() {
-            return PathBuf::from(key.to_owned());
-        }
+        let path = match read_reg_key(first).await {
+            Some(path) => path.replace("\\", "/"),
+            None => return PathBuf::from(key.to_owned()),
+        };
 
-        let path = path.unwrap().replace("\\", "/");
         return PathBuf::from(path.to_owned());
     } else {
         PathBuf::from(key.to_owned())
@@ -228,11 +226,12 @@ pub fn read_game_path(name: &str) -> Result<PathBuf, RegistryError> {
         key = hklm.open_subkey(format!("SOFTWARE\\WOW6432Node\\EA Games\\{}", name));
     }
 
-    if key.is_err() {
-        return Err(RegistryError::Key);
-    }
+    let key = match key {
+        Ok(key) => key,
+        Err(_) => return Err(RegistryError::Key),
+    };
 
-    let path: String = key.unwrap().get_value("Install Dir")?;
+    let path: String = key.get_value("Install Dir")?;
     Ok(PathBuf::from(path))
 }
 
@@ -240,7 +239,7 @@ pub fn read_game_path(name: &str) -> Result<PathBuf, RegistryError> {
 pub fn bootstrap_path() -> std::result::Result<PathBuf, NativeError> {
     Ok(module_path()?
         .parent()
-        .ok_or(NativeError::MissingParent)?
+        .ok_or(NativeError::Parent)?
         .join("maxima-bootstrap.exe"))
 }
 
@@ -249,7 +248,7 @@ pub fn launch_bootstrap() -> Result<(), NativeError> {
     let path = bootstrap_path()?;
 
     let verb = "runas";
-    let file = path.to_str().unwrap();
+    let file = path.to_str().ok_or(NativeError::Stringify)?;
     let parameters = "";
 
     let verb = verb.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
@@ -384,11 +383,11 @@ fn register_custom_protocol(
     }
 
     let maxima_dir = maxima_dir()?;
-    let home = maxima_dir.parent().unwrap();
+    let home = maxima_dir.parent().ok_or(NativeError::Parent)?;
     let desktop_file_name = format!("maxima-{}.desktop", protocol);
     let desktop_file_path = format!(
         "{}/applications/{}",
-        home.to_str().unwrap(),
+        home.to_str().ok_or(NativeError::Stringify)?,
         desktop_file_name
     );
     fs::write(desktop_file_path, desktop_file)?;
@@ -483,7 +482,7 @@ pub fn read_game_path(_name: &str) -> Result<PathBuf, RegistryError> {
 pub fn bootstrap_path() -> Result<PathBuf, NativeError> {
     Ok(module_path()?
         .parent()
-        .ok_or(NativeError::MissingParent)?
+        .ok_or(NativeError::Parent)?
         .join("maxima-bootstrap"))
 }
 

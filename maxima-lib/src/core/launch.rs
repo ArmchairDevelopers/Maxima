@@ -197,10 +197,14 @@ pub async fn start_game(
         return Err(LaunchError::GamePath);
     };
 
-    let dir = path.parent().unwrap().to_str().unwrap();
+    let dir = path
+        .parent()
+        .ok_or(NativeError::Parent)?
+        .to_str()
+        .ok_or(NativeError::Stringify)?;
     #[cfg(unix)]
     let path = case_insensitive_path(path.clone());
-    let path = path.to_str().unwrap();
+    let path = path.to_str().ok_or(NativeError::Stringify)?;
     info!("Game path: {}", path);
 
     #[cfg(unix)]

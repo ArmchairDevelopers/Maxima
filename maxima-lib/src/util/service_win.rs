@@ -216,16 +216,16 @@ pub fn is_service_valid() -> Result<bool, BackgroundServiceError> {
 
     let result =
         service_manager.open_service(OsString::from(SERVICE_NAME), ServiceAccess::QUERY_CONFIG);
-    if result.is_err() {
-        return Ok(false);
-    }
+    let service = match result {
+        Ok(result) => result,
+        Err(_) => return Ok(false)
+    };
 
     debug!("Verifying service config");
 
-    let service = result.unwrap();
     let config = service.query_config()?;
     let config_path = PathBuf::from({
-        let path = config.executable_path.to_str().unwrap();
+        let path = config.executable_path.to_str().ok_or(NativeError::Stringify)?;
         if path.starts_with("\"") && path.ends_with("\"") {
             &path[1..path.len() - 1]
         } else {

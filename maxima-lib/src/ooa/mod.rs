@@ -94,7 +94,7 @@ pub enum LicenseError {
     #[error(transparent)]
     PeFind(#[from] pelite::resources::FindError),
 
-    #[error("license request failed")]
+    #[error("license request failed: `{0}`")]
     Http(String),
 }
 
@@ -183,7 +183,7 @@ pub async fn needs_license_update(content_id: &str) -> Result<bool, LicenseError
         return Ok(true);
     }
 
-    let license = decrypt_license(&bytes.unwrap()[65..]);
+    let license = decrypt_license(&bytes?[65..]);
     if license.is_err() {
         warn!("Failed to decrypt game license when checking for update");
         return Ok(true);
@@ -202,7 +202,7 @@ pub async fn request_and_save_license(
     mut game_path: PathBuf,
 ) -> Result<(), LicenseError> {
     if game_path.is_file() {
-        game_path = game_path.parent().unwrap().to_path_buf();
+        game_path = game_path.parent().ok_or(NativeError::Parent)?.to_path_buf();
     }
 
     let state = detect_ooa_state(game_path.clone());
@@ -259,9 +259,11 @@ pub async fn request_license(
         }
     }
 
-    if request_token.is_some() {
-        query.push(("requestToken", request_token.unwrap()));
-        query.push(("requestType", request_type.unwrap()));
+    if let Some(request_token) = request_token {
+        query.push(("requestToken", request_token));
+    }
+    if let Some(request_type) = request_type {
+        query.push(("requestType", request_type));
     }
 
     let res = Client::new()
@@ -275,7 +277,11 @@ pub async fn request_license(
         return Err(LicenseError::Http(res.text().await?));
     }
 
-    let signature = res.headers().get("x-signature").unwrap().to_owned();
+    let signature = res
+        .headers()
+        .get("x-signature")
+        .ok_or(LicenseError::Http("missing x-signature header".to_string()))?
+        .to_owned();
     let body: Vec<u8> = res.bytes().await?.to_vec();
 
     let mut license = decrypt_license(body.as_slice())?;
@@ -365,7 +371,7 @@ pub fn get_license_dir() -> Result<PathBuf, NativeError> {
 
     let path = format!(
         "{}/drive_c/{}",
-        wine_prefix_dir()?.to_str().unwrap(),
+        wine_prefix_dir()?.to_str().ok_or(NativeError::Stringify)?,
         LICENSE_PATH.to_string()
     );
     create_dir_all(&path)?;

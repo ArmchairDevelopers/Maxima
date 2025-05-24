@@ -210,13 +210,13 @@ impl Connection {
         stream.set_read_timeout(Some(Duration::from_secs(1)))?;
 
         let maxima: MutexGuard<'_, Maxima> = maxima_arc.lock().await;
-        let playing = maxima.playing();
-        if playing.is_none() {
-            stream.shutdown(std::net::Shutdown::Both)?;
-            return Err(LSXConnectionError::GameContext);
-        }
-
-        let context = playing.as_ref().unwrap();
+        let context: &ActiveGameContext = match maxima.playing() {
+            Some(context) => context,
+            None => {
+                stream.shutdown(std::net::Shutdown::Both)?;
+                return Err(LSXConnectionError::GameContext);
+            }
+        };
 
         // The PID system is mainly for Kyber injection
         let mut pid = get_os_pid(context);
@@ -231,7 +231,7 @@ impl Connection {
                             .replace('\\', "/"),
                     )
                     .file_name()
-                    .unwrap()
+                    .ok_or(NativeError::FileName)?
                     .to_str()
                     .ok_or(NativeError::Stringify)?
                     .to_owned();
@@ -362,18 +362,17 @@ impl Connection {
                 LSXMessageType::Response(_) => unimplemented!(),
             };
 
-            if let Err(err) = reply {
-                error!("Failed to process LSX message: {}", err);
-                return;
-            }
+            let reply: Option<LSXMessageType> = match reply {
+                Ok(reply) => reply,
+                Err(err) => {
+                    error!("Failed to process LSX message: {}", err);
+                    return;
+                }
+            };
 
-            let reply = reply.unwrap();
-
-            if reply.is_some() {
+            if let Some(reply) = reply {
                 let mut state = state.write().await;
-                let result = state.queue_message(LSX {
-                    value: reply.unwrap(),
-                });
+                let result = state.queue_message(LSX { value: reply });
 
                 if let Err(err) = result {
                     error!("Failed to queue LSX message: {}", err);
@@ -438,14 +437,13 @@ impl Connection {
             SetDownloaderUtilization handle_set_downloader_util_request,
         );
 
-        if result.is_none() {
-            return Ok(None);
-        }
-
-        Ok(Some(LSXMessageType::Response(LSXResponse {
-            sender: message.recipient,
-            id: message.id,
-            value: result.unwrap(),
-        })))
+        Ok(match result {
+            Some(result) => Some(LSXMessageType::Response(LSXResponse {
+                sender: message.recipient,
+                id: message.id,
+                value: result,
+            })),
+            None => None,
+        })
     }
 }

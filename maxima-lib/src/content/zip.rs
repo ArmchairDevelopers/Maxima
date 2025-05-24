@@ -300,13 +300,10 @@ impl ZipFile {
         let client = Client::new();
 
         let response = client.head(url).send().await?;
-        let content_length = response.headers().get("content-length");
-        if content_length.is_none() {
-            return Err(ZipError::NoContentLength);
-        }
-
-        let content_length = content_length
-            .unwrap()
+        let content_length = response
+            .headers()
+            .get("content-length")
+            .ok_or(ZipError::NoContentLength)?
             .to_str()?
             .parse::<i64>()
             .unwrap_or(0);
@@ -345,13 +342,12 @@ impl ZipFile {
     fn load(&mut self, data: &mut ByteBuffer, total_size: i64) -> Result<i64, ZipError> {
         data.set_endian(Endian::LittleEndian);
 
-        let pos = signature_scan_rev(data.as_bytes(), ZIP_EOCD_SIGNATURE);
-        if pos.is_none() {
+        if let Some(pos) = signature_scan_rev(data.as_bytes(), ZIP_EOCD_SIGNATURE) {
+            data.set_rpos(pos);
+        } else {
             let amt = cmp::min(total_size - data.len() as i64, 1024);
             return Ok(total_size - data.len() as i64 - amt);
         }
-
-        data.set_rpos(pos.unwrap());
 
         let mut eocd = EndOfCentralDirectory::default();
         let result = eocd.parse(data);
@@ -361,13 +357,12 @@ impl ZipFile {
 
         // Check if we're Zip64
         if eocd.cd_offset == ZIP64_SIGNATURE {
-            let pos = signature_scan_rev(data.as_bytes(), ZIP64_EOCD_LOCATOR_SIGNATURE);
-            if pos.is_none() {
+            if let Some(pos) = signature_scan_rev(data.as_bytes(), ZIP64_EOCD_LOCATOR_SIGNATURE) {
+                data.set_rpos(pos);
+            } else {
                 let amt = cmp::min(total_size - data.len() as i64, 1024);
                 return Ok(total_size - data.len() as i64 - amt);
             }
-
-            data.set_rpos(pos.unwrap());
 
             let signature = data.read_u32()?;
             if signature != ZIP64_EOCD_LOCATOR_SIGNATURE {
@@ -433,12 +428,12 @@ impl ZipFile {
                 continue;
             }
 
-            let prev = self.entries.get_mut(i as usize - 1);
-            if prev.is_none() {
+            let prev = if let Some(prev) = self.entries.get_mut(i as usize - 1) {
+                prev
+            } else {
                 continue;
-            }
+            };
 
-            let prev = prev.unwrap();
             if prev.disk_number_start != entry.disk_number_start {
                 warn!("Data offset could not be calculated");
                 continue;

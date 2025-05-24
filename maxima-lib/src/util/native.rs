@@ -80,9 +80,11 @@ pub enum NativeError {
     #[error("missing `{0}` environment variable")]
     MissingEnvironmentVariable(String),
     #[error("could not get the parent directory")]
-    MissingParent,
+    Parent,
     #[error("could not convert path to a string")]
     Stringify,
+    #[error("could not get file name from path")]
+    FileName,
     #[error("could not find PID")]
     Pid,
     #[error("could not find PID pattern")]

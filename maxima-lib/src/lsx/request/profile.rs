@@ -17,7 +17,7 @@ use crate::{
     },
     make_lsx_handler_response,
     rtm::client::{BasicPresence, RichPresenceBuilder},
-    util::native::platform_path,
+    util::native::{platform_path, NativeError},
 };
 
 pub async fn handle_profile_request(
@@ -42,7 +42,7 @@ pub async fn handle_profile_request(
        attr_Country: "US".to_string(),
        attr_UserId: user.id().parse::<u64>()?,
        attr_GeoCountry: "US".to_string(),
-       attr_AvatarId: path.to_str().unwrap().to_string(),
+       attr_AvatarId: path.to_str().ok_or(NativeError::Stringify)?.to_string(),
        attr_IsSubscriber: false,
        attr_IsSteamSubscriber: false,
        attr_PersonaId: player.psd().parse::<u64>()?,
@@ -273,7 +273,7 @@ pub async fn handle_query_image_request(
         attr_ImageId: request.attr_ImageId,
         attr_Width: request.attr_Width,
         attr_Height: request.attr_Height,
-        attr_ResourcePath: path.to_str().unwrap().to_string(),
+        attr_ResourcePath: path.to_str().ok_or(NativeError::Stringify)?.to_string(),
     });
 
     make_lsx_handler_response!(Response, QueryImageResponse, { attr_Result: 1, image: images, })

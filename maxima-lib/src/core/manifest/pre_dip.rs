@@ -96,12 +96,9 @@ fn bytes_to_string(bytes: Vec<u8>) -> Option<String> {
 impl PreDiPManifest {
     pub async fn read(path: &PathBuf) -> Result<Self, ManifestError> {
         let bytes = tokio::fs::read(path).await?;
-        let string = bytes_to_string(bytes);
-        if string.is_none() {
-            return Err(ManifestError::Decode);
-        }
+        let string = bytes_to_string(bytes).ok_or(ManifestError::Decode)?;
 
-        Ok(quick_xml::de::from_str(&string.unwrap())?)
+        Ok(quick_xml::de::from_str(&string)?)
     }
 
     pub fn version(&self) -> Option<String> {
@@ -120,8 +117,10 @@ impl PreDiPManifest {
 
         mx_linux_setup().await?;
 
-        let install_path = PathBuf::from(remove_trailing_slash(install_path.to_str().unwrap()));
-        let args = self.collect_touchup_args(&install_path);
+        let install_path = PathBuf::from(remove_trailing_slash(
+            install_path.to_str().ok_or(ManifestError::Decode)?,
+        ));
+        let args = self.collect_touchup_args(&install_path)?;
 
         let path = install_path.join(remove_leading_slash(&self.executable.file_path));
         let path = case_insensitive_path(path);
@@ -136,7 +135,7 @@ impl PreDiPManifest {
         use crate::util::native::NativeError;
         use tokio::process::Command;
 
-        let args = self.collect_touchup_args(install_path);
+        let args = self.collect_touchup_args(install_path)?;
         let path = install_path.join(&self.executable.file_path);
 
         let mut binding = Command::new(path);
@@ -145,27 +144,28 @@ impl PreDiPManifest {
         let status = child.spawn()?.wait().await?;
         if !status.success() {
             return Err(ManifestError::Native(NativeError::Command(
-                status.code().unwrap(),
+                status.code().unwrap_or(0),
             )));
         }
 
         Ok(())
     }
 
-    fn collect_touchup_args(&self, install_path: &PathBuf) -> Vec<PathBuf> {
+    fn collect_touchup_args(&self, install_path: &PathBuf) -> Result<Vec<PathBuf>, ManifestError> {
         let mut args = Vec::new();
         for arg in self.executable.parameters.split(" ") {
             let arg = arg.replace("{locale}", "en_US").replace(
                 "\"{installLocation}\"",
                 platform_path(
-                    remove_trailing_backslash(install_path.to_str().unwrap()).replace("/", "\\"),
+                    remove_trailing_backslash(install_path.to_str().ok_or(ManifestError::Decode)?)
+                        .replace("/", "\\"),
                 )
                 .to_str()
-                .unwrap(),
+                .ok_or(ManifestError::Decode)?,
             );
 
             args.push(PathBuf::from(arg));
         }
-        args
+        Ok(args)
     }
 }

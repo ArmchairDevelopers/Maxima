@@ -10,6 +10,7 @@ use super::{
     endpoints::API_NUCLEUS_TOKEN,
 };
 use crate::core::auth::storage::{AuthError, TokenError};
+use crate::util::native::NativeError;
 use context::AuthContext;
 use derive_getters::Getters;
 use reqwest::{redirect, Client, Url};
@@ -39,9 +40,9 @@ pub async fn nucleus_auth_exchange<'a>(
     let mut redirect_url = res
         .headers()
         .get("location")
-        .unwrap()
+        .ok_or(AuthError::Header("location".to_string()))?
         .to_str()
-        .unwrap()
+        .unwrap_or(Err(NativeError::Stringify)?)
         .to_owned();
 
     // Failed, the user either has 2fa enabled or something went wrong
@@ -62,13 +63,17 @@ pub async fn nucleus_auth_exchange<'a>(
         url.query()
     };
 
-    let query = querystring::querify(query.unwrap());
+    let query = querystring::querify(query.ok_or(AuthError::Query)?);
 
     if response_type == "token" {
         response_type = "access_token";
     }
 
-    let token = query.iter().find(|(x, _)| *x == response_type).unwrap().1;
+    let token = query
+        .iter()
+        .find(|(x, _)| *x == response_type)
+        .ok_or(AuthError::Query)?
+        .1;
     Ok(token.to_owned())
 }
 
@@ -100,7 +105,7 @@ pub async fn nucleus_token_exchange(
 
     let query = vec![
         ("grant_type", "authorization_code"),
-        ("code", &auth_context.code().unwrap()),
+        ("code", &auth_context.code().ok_or(TokenError::Absent)?),
         ("code_verifier", &auth_context.code_verifier()),
         ("client_id", JUNO_PC_CLIENT_ID),
         ("client_secret", JUNO_PC_CLIENT_SECRET),
