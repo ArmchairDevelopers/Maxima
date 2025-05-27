@@ -57,13 +57,13 @@ pub enum ZipError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Utf8(#[from] FromUtf8Error),
+    #[error(transparent)]
+    Eocd(#[from] EOCDError),
 
     #[error("content-length > 8192")]
     ContentTooLong,
     #[error("failed to load central directory entry {idx} (out of {total}): {err}")]
     CentralDirectory { idx: u64, total: u64, err: String },
-    #[error("failed to read end of central directory: {0}")]
-    CentralDirectoryEnd(EOCDError),
     #[error("failed to read end of central directory")]
     CentralDirectoryEndGeneric,
     #[error("failed to decode file name")]
@@ -350,10 +350,7 @@ impl ZipFile {
         }
 
         let mut eocd = EndOfCentralDirectory::default();
-        let result = eocd.parse(data);
-        if result.is_err() {
-            return Err(ZipError::CentralDirectoryEnd(result.err().unwrap()));
-        }
+        eocd.parse(data)?;
 
         // Check if we're Zip64
         if eocd.cd_offset == ZIP64_SIGNATURE {

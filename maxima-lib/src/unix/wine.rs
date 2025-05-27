@@ -114,13 +114,13 @@ pub(crate) async fn check_wine_validity() -> Result<bool, NativeError> {
     let version = versions()?.proton;
 
     let release = get_wine_release();
-    if release.is_err() {
+    if let Err(err) = release {
         if !version.is_empty() {
             warn!("Failed to check wine release, rate limited?");
             return Ok(true);
         }
 
-        return Err(NativeError::Wine(release.err().unwrap()));
+        return Err(NativeError::Wine(err));
     }
 
     Ok(version == release?.tag_name)
@@ -177,14 +177,13 @@ pub(crate) async fn install_runtime(
         }
     };
 
-    let res = ureq::get(&runtime.url)
+    let res = match ureq::get(&runtime.url)
         .set("User-Agent", "ArmchairDevelopers/Maxima")
-        .call();
-
-    if let Err(err) = res {
-        return Err(NativeError::Download(DownloadError::Request1(err)));
-    }
-    let res = res.unwrap();
+        .call()
+    {
+        Err(err) => return Err(NativeError::Download(DownloadError::Request1(err))),
+        Ok(res) => res,
+    };
 
     if res.status() != StatusCode::OK {
         return Err(NativeError::Download(DownloadError::Http(key.to_string())));
@@ -226,11 +225,7 @@ fn get_wine_release() -> Result<GithubRelease, WineError> {
         break;
     }
 
-    if release.is_none() {
-        return Err(WineError::Fetch);
-    }
-
-    Ok(release.unwrap())
+    release.ok_or(WineError::Fetch)
 }
 
 pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
@@ -304,15 +299,14 @@ pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
 
 pub(crate) async fn install_wine() -> Result<(), NativeError> {
     let release = get_wine_release()?;
-    let asset = release
+    let asset = match release
         .assets
         .iter()
-        .find(|x| PROTON_PATTERN.captures(&x.name).is_some());
-    if asset.is_none() {
-        return Err(NativeError::Wine(WineError::Fetch));
-    }
-
-    let asset = asset.unwrap();
+        .find(|x| PROTON_PATTERN.captures(&x.name).is_some())
+    {
+        Some(asset) => asset,
+        None => return Err(NativeError::Wine(WineError::Fetch)),
+    };
 
     let dir = maxima_dir()?.join("downloads");
     create_dir_all(&dir)?;
