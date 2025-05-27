@@ -33,11 +33,15 @@ pub enum ServiceLayerError {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
-    ServiceAvailableBuildsRequestBuilderError(#[from] ServiceAvailableBuildsRequestBuilderError),
+    ServiceAvailableBuildsRequestBuilder(#[from] ServiceAvailableBuildsRequestBuilderError),
     #[error(transparent)]
-    ServiceAvailableBuildsBuilderError(#[from] ServiceAvailableBuildsBuilderError),
+    ServiceAvailableBuildsBuilder(#[from] ServiceAvailableBuildsBuilderError),
     #[error(transparent)]
-    ServiceDownloadUrlRequestBuilderError(#[from] ServiceDownloadUrlRequestBuilderError),
+    ServiceDownloadUrlRequestBuilder(#[from] ServiceDownloadUrlRequestBuilderError),
+    #[error(transparent)]
+    ServiceGetLegacyCatalogDefsRequestBuilder(
+        #[from] ServiceGetLegacyCatalogDefsRequestBuilderError,
+    ),
 
     #[error("HTTP {status_code:?}: `{message}`")]
     Http {
@@ -49,6 +53,10 @@ pub enum ServiceLayerError {
         operation: String,
         error: Option<String>,
     },
+    #[error("Request did not return a `data` key")]
+    NoData,
+    #[error("Request did not return a response containing the requested field")]
+    MissingField,
 }
 
 #[derive(Serialize)]
@@ -247,11 +255,11 @@ impl ServiceLayerClient {
 
         let data = result
             .get("data")
-            .unwrap()
+            .ok_or(ServiceLayerError::NoData)?
             .as_object()
-            .unwrap()
+            .ok_or(ServiceLayerError::NoData)?
             .get(operation.key)
-            .unwrap()
+            .ok_or(ServiceLayerError::NoData)?
             .to_owned();
 
         Ok(serde_json::from_value::<R>(data)?)

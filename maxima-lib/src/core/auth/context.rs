@@ -1,12 +1,12 @@
 use crate::core::{
-    auth::storage::AuthError, clients::JUNO_PC_CLIENT_ID, endpoints::API_NUCLEUS_AUTH,
+    auth::{hardware::HardwareHashError, pc_sign::PCSign, storage::AuthError},
+    clients::JUNO_PC_CLIENT_ID,
+    endpoints::API_NUCLEUS_AUTH,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::random;
 use ring::hmac::HMAC_SHA256;
 use sha2_const::Sha256;
-
-use super::pc_sign::PCSign;
 
 /// Context with utilities for auth flow
 pub struct AuthContext<'a> {
@@ -47,14 +47,14 @@ impl AuthContext<'_> {
         URL_SAFE_NO_PAD.encode(hash)
     }
 
-    pub fn generate_pc_sign(&self) -> String {
-        let json_formatted_sign = serde_json::to_string(&self.pc_sign).unwrap();
+    pub fn generate_pc_sign(&self) -> Result<String, HardwareHashError> {
+        let json_formatted_sign = serde_json::to_string(&self.pc_sign)?;
         let payload = URL_SAFE_NO_PAD.encode(json_formatted_sign.as_bytes());
 
         let key = ring::hmac::Key::new(HMAC_SHA256, self.pc_sign.sign_key());
         let value = ring::hmac::sign(&key, payload.as_bytes());
 
-        payload.to_string() + "." + URL_SAFE_NO_PAD.encode(value).as_ref()
+        Ok(payload.to_string() + "." + URL_SAFE_NO_PAD.encode(value).as_ref())
     }
 
     /// Returns String representation of code_verifier
@@ -93,7 +93,7 @@ impl AuthContext<'_> {
         client_id: &str,
         response_type: &str,
     ) -> Result<String, AuthError> {
-        let signature = self.generate_pc_sign();
+        let signature = self.generate_pc_sign()?;
         let nonce = random::<i32>().to_string();
 
         let mut query = vec![

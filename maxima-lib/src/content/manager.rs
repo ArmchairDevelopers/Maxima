@@ -24,7 +24,7 @@ use crate::{
     },
     core::{
         auth::storage::LockedAuthStorage,
-        manifest::{self, MANIFEST_RELATIVE_PATH},
+        manifest::{self, ManifestError, MANIFEST_RELATIVE_PATH},
         service_layer::ServiceLayerError,
         MaximaEvent,
     },
@@ -78,6 +78,8 @@ pub enum DownloaderError {
     Download(#[from] DownloadError),
     #[error(transparent)]
     Native(#[from] NativeError),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
 
     #[error("path is not absolute")]
     PathNotAbsolute,
@@ -177,7 +179,7 @@ impl GameDownloader {
             self.prepare_download_vars();
         let total_count = self.total_count;
         tokio::spawn(async move {
-            GameDownloader::start_downloads(
+            let dl = GameDownloader::start_downloads(
                 total_count,
                 downloader_arc,
                 entries,
@@ -186,6 +188,9 @@ impl GameDownloader {
                 notify,
             )
             .await;
+            if let Err(err) = dl {
+                error!("Error when downloading!: `{:?}", err)
+            }
         });
     }
 
@@ -214,7 +219,7 @@ impl GameDownloader {
         cancel_token: CancellationToken,
         completed_bytes: Arc<AtomicUsize>,
         notify: Arc<Notify>,
-    ) {
+    ) -> Result<(), DownloaderError> {
         let mut handles = Vec::with_capacity(total_count);
 
         for i in 0..total_count {
@@ -252,16 +257,15 @@ impl GameDownloader {
         let path = downloader_arc.path();
 
         info!("Files downloaded, running touchup...");
-        let manifest = manifest::read(path.join(MANIFEST_RELATIVE_PATH))
-            .await
-            .unwrap();
+        let manifest = manifest::read(path.join(MANIFEST_RELATIVE_PATH)).await?;
 
-        manifest.run_touchup(path).await.unwrap();
+        manifest.run_touchup(path).await?;
         info!("Installation finished!");
 
         completed_bytes.fetch_add(1, Ordering::SeqCst);
 
         notify.notify_one();
+        Ok(())
     }
 
     pub fn cancel(&self) {

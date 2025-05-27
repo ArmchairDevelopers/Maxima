@@ -260,12 +260,10 @@ impl Maxima {
 
     pub async fn access_token(&mut self) -> Result<String, TokenError> {
         let mut auth_storage = self.auth_storage.lock().await;
-        let access_token = auth_storage.access_token().await?;
-        if access_token.is_none() {
-            return Err(TokenError::Absent);
+        match auth_storage.access_token().await? {
+            None => Err(TokenError::Absent),
+            Some(token) => Ok(token),
         }
-
-        Ok(access_token.unwrap())
     }
 
     pub async fn local_user(&self) -> Result<ServiceUser, ServiceLayerError> {
@@ -333,7 +331,11 @@ impl Maxima {
 
     pub async fn player_by_id(&self, id: &str) -> Result<ServicePlayer, ServiceLayerError> {
         if let Some(user) = &self.dummy_local_user {
-            return Ok(user.player().as_ref().unwrap().clone());
+            return Ok(user
+                .player()
+                .as_ref()
+                .ok_or(ServiceLayerError::MissingField)?
+                .clone());
         }
 
         let cache_key = "basic_player_".to_owned() + id;
@@ -354,7 +356,7 @@ impl Maxima {
 
         let avatars = data.avatar();
 
-        let avatars = avatars.as_ref().unwrap();
+        let avatars = avatars.as_ref().ok_or(ServiceLayerError::MissingField)?;
         let _ = self.cache_avatar_image(&id, avatars.large()).await;
         let _ = self.cache_avatar_image(&id, avatars.medium()).await;
         let _ = self.cache_avatar_image(&id, avatars.small()).await;
@@ -446,11 +448,10 @@ impl Maxima {
     }
 
     pub fn set_player_started(&mut self) {
-        if self.playing.is_none() {
-            return;
+        match &mut self.playing {
+            Some(ref mut playing) => playing.set_started(),
+            None => return,
         }
-
-        self.playing.as_mut().unwrap().set_started();
     }
 
     /// Call this as often as possible from the loop you consume events from
@@ -458,12 +459,12 @@ impl Maxima {
         self.update_playing_status().await;
 
         let result = self.content_manager.update().await;
-        if let Err(err) = result {
-            warn!("Failed to update content manager: {}", err);
-        } else {
-            let result = result.unwrap();
-            if let Some(event) = result {
-                self.call_event(event);
+        match result {
+            Err(err) => warn!("Failed to update content manager: {}", err),
+            Ok(result) => {
+                if let Some(event) = result {
+                    self.call_event(event);
+                }
             }
         }
     }
@@ -487,17 +488,16 @@ impl Maxima {
                     .cloud_sync
                     .obtain_lock(offer, CloudSyncLockMode::Write)
                     .await;
-                if let Err(err) = result {
-                    error!("Failed to obtain CloudSync write lock: {}", err);
-                } else {
-                    let lock = result.unwrap();
+                match result {
+                    Err(err) => error!("Failed to obtain CloudSync write lock: {}", err),
+                    Ok(lock) => {
+                        let result = lock.sync_files().await;
+                        if let Err(err) = result {
+                            error!("Failed to write to CloudSync: {}", err);
+                        }
 
-                    let result = lock.sync_files().await;
-                    if let Err(err) = result {
-                        error!("Failed to write to CloudSync: {}", err);
+                        lock.release().await.ok();
                     }
-
-                    lock.release().await.ok();
                 }
             }
         }

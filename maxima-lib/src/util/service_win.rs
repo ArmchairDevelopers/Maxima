@@ -71,9 +71,8 @@ pub fn register_service() -> Result<(), BackgroundServiceError> {
             | ServiceAccess::QUERY_STATUS,
     );
 
-    if existing_service.is_ok() {
+    if let Ok(service) = existing_service {
         info!("Updating existing service...");
-        let service = existing_service.unwrap();
 
         let state = service.query_status()?.current_state;
         if state == ServiceState::Running {
@@ -181,8 +180,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     let mut amended_security_descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     let mut amended_security_descriptor_len: u32 = 0;
     let result = ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        U16CString::from_str(amended_sddl.as_str())
-            .unwrap()
+        U16CString::from_str(amended_sddl.as_str()).unwrap_or(Err(NativeError::Stringify)?)
             .as_ptr(),
         SDDL_REVISION_1.into(),
         &mut amended_security_descriptor,

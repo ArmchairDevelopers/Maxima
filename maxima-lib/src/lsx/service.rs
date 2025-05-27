@@ -3,11 +3,14 @@ use std::{io::ErrorKind, net::TcpListener, time::Duration};
 use log::{info, warn};
 use tokio::time::sleep;
 
+use crate::lsx::connection::LSXConnectionError;
 use crate::{core::LockedMaxima, lsx::connection::Connection};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum LSXServerError {
+    #[error(transparent)]
+    Conn(#[from] LSXConnectionError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -63,8 +66,8 @@ pub async fn start_server(port: u16, maxima: LockedMaxima) -> Result<(), LSXServ
             continue;
         }
 
-        let mut conn = conn.unwrap();
-        conn.send_challenge().await.unwrap();
+        let mut conn = conn?;
+        conn.send_challenge().await?;
         connections.push(conn);
 
         let mut maxima = maxima.lock().await;

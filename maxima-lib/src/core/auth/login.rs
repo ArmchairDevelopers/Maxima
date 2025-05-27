@@ -25,18 +25,18 @@ pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result
         let mut line = String::new();
         reader.read_line(&mut line).await?;
 
-        let captures = HTTP_PATTERN.captures(&line);
-        if captures.is_none() {
-            continue;
-        }
+        let captures = match HTTP_PATTERN.captures(&line) {
+            Some(cap) => cap,
+            None => continue,
+        };
 
-        let path_and_query = captures.unwrap().get(2).unwrap().as_str();
+        let path_and_query = captures.get(2).unwrap_or(Err(AuthError::Query)?).as_str();
         if path_and_query.starts_with("/auth") {
             let query = path_and_query
                 .split_once("?")
                 .map(|(_, qs)| qs.trim())
                 .map(querystring::querify)
-                .unwrap();
+                .unwrap_or(Err(AuthError::Query)?);
 
             for query in query {
                 if query.0 == "code" {

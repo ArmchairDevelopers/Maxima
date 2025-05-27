@@ -52,12 +52,12 @@ pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeErro
         return Err(NativeError::Pid);
     }
 
-    let pid = PID_PATTERN.captures(&output);
-    if pid.is_none() {
-        return Err(NativeError::PidPattern);
-    }
+    let pid = match PID_PATTERN.captures(&output) {
+        Some(pid) => pid,
+        None => return Err(NativeError::PidPattern),
+    };
 
-    let pid = pid.unwrap().get(1).unwrap().as_str();
+    let pid = pid.get(1).unwrap().as_str();
     Ok(pid.parse()?)
 }
 

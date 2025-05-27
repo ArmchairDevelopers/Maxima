@@ -24,6 +24,8 @@ pub enum ManifestError {
         dip_attempt: Box<ManifestError>,
         pre_dip_attempt: Box<ManifestError>,
     },
+    #[error("could not find install path")]
+    NoInstallPath,
 }
 
 pub const MANIFEST_RELATIVE_PATH: &str = "__Installer/installerdata.xml";

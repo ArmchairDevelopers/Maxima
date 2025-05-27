@@ -28,6 +28,8 @@ pub enum LaunchError {
     #[error(transparent)]
     CloudSync(#[from] CloudSyncError),
     #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
     Library(#[from] LibraryError),
     #[error(transparent)]
     License(#[from] LicenseError),
@@ -164,12 +166,11 @@ pub async fn start_game(
     let (content_id, online_offline, offer, access_token) =
         if let LaunchMode::Online(ref offer_id) = mode {
             let access_token = &maxima.access_token().await?;
-            let offer = maxima.mut_library().game_by_base_offer(offer_id).await;
-            if offer.is_none() {
-                return Err(LaunchError::NoOfferFound(offer_id.clone()));
-            }
+            let offer = match maxima.mut_library().game_by_base_offer(offer_id).await? {
+                Some(offer) => offer,
+                None => return Err(LaunchError::NoOfferFound(offer_id.clone())),
+            };
 
-            let offer = offer.unwrap();
             if !offer.is_installed().await {
                 return Err(LaunchError::NotInstalled);
             }
@@ -189,10 +190,13 @@ pub async fn start_game(
         };
 
     // Need to move this into Maxima and have a "current game" system
-    let path = if game_path_override.is_some() {
-        PathBuf::from(game_path_override.as_ref().unwrap())
+    let path = if let Some(game_path_override) = game_path_override {
+        PathBuf::from(&game_path_override)
     } else if !online_offline {
-        offer.as_ref().unwrap().execute_path(false).await?
+        match offer {
+            Some(ref offer) => offer.execute_path(false).await?.clone(),
+            None => return Err(LaunchError::NoOfferFound("Unknown".to_string())),
+        }
     } else {
         return Err(LaunchError::GamePath);
     };
@@ -237,7 +241,7 @@ pub async fn start_game(
                 if let Err(err) = result {
                     error!("Failed to obtain CloudSync read lock: {}", err);
                 } else {
-                    let lock = result.unwrap();
+                    let lock = result?;
 
                     let result = lock.sync_files().await;
                     if let Err(err) = result {
@@ -273,14 +277,18 @@ pub async fn start_game(
         args: game_args,
     };
 
-    let b64 = general_purpose::STANDARD.encode(serde_json::to_string(&bootstrap_args).unwrap());
+    let b64 = general_purpose::STANDARD.encode(serde_json::to_string(&bootstrap_args)?);
     child.arg(b64);
 
     let user = maxima.local_user().await?;
     let launch_id = Uuid::new_v4().to_string();
 
     child
-        .current_dir(PathBuf::from(path).parent().unwrap())
+        .current_dir(
+            PathBuf::from(path)
+                .parent()
+                .unwrap_or(Err(NativeError::Parent)?),
+        )
         .env("MXLaunchId", launch_id.to_owned())
         .env("EAAuthCode", "unavailable")
         .env("EAEgsProxyIpcPort", "0")
@@ -292,7 +300,10 @@ pub async fn start_game(
         .env("EALaunchCode", "")
         .env(
             "EALaunchEAID",
-            user.player().as_ref().unwrap().display_name(),
+            user.player()
+                .as_ref()
+                .ok_or(ServiceLayerError::MissingField)?
+                .display_name(),
         )
         .env("EALaunchEnv", "production")
         .env("EALaunchOfflineMode", "false")

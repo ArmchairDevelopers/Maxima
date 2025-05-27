@@ -1,6 +1,6 @@
 use anyhow::{bail, Ok, Result};
 use egui::Context;
-use log::{debug, info};
+use log::{debug, error, info};
 use maxima::{
     core::{
         service_layer::{
@@ -201,9 +201,18 @@ pub async fn get_games_request(
 
     let owned_games = maxima.mut_library().games().await;
 
-    if owned_games.len() <= 0 {
-        return Ok(());
-    }
+    let owned_games = match owned_games {
+        Result::Ok(games) => {
+            if games.len() <= 0 {
+                return Ok(());
+            }
+            games
+        }
+        Err(err) => {
+            error!("Error loading games: {}", err);
+            return Ok(());
+        }
+    };
 
     for game in owned_games {
         let slug = game.base_offer().slug().clone();
@@ -216,12 +225,11 @@ pub async fn get_games_request(
             downloads.iter().find(|item| item.download_type() == "LIVE").unwrap()
         };
 
-        let version =
-            if let std::result::Result::Ok(version) = game.base_offer().installed_version().await {
-                version
-            } else {
-                "Unknown".to_owned()
-            };
+        let version = if let Result::Ok(version) = game.base_offer().installed_version().await {
+            version
+        } else {
+            "Unknown".to_owned()
+        };
 
         let game_info = GameInfo {
             slug: slug.clone(),

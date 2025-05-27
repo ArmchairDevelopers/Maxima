@@ -1,5 +1,3 @@
-use std::{collections::HashMap, path::PathBuf};
-
 use super::{
     auth::storage::LockedAuthStorage,
     locale::Locale,
@@ -7,9 +5,10 @@ use super::{
     service_layer::{
         ServiceGameProductType, ServiceGetLegacyCatalogDefsRequestBuilder,
         ServiceGetPreloadedOwnedGamesRequest, ServiceGetPreloadedOwnedGamesRequestBuilder,
-        ServiceGetPreloadedOwnedGamesRequestBuilderError, ServiceLayerClient, ServiceLegacyOffer,
-        ServicePlatform, ServiceStorefront, ServiceUser, ServiceUserGameProduct,
-        SERVICE_REQUEST_GETLEGACYCATALOGDEFS, SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
+        ServiceGetPreloadedOwnedGamesRequestBuilderError, ServiceLayerClient, ServiceLayerError,
+        ServiceLegacyOffer, ServicePlatform, ServiceStorefront, ServiceUser,
+        ServiceUserGameProduct, SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
+        SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
     },
 };
 #[cfg(unix)]
@@ -17,6 +16,7 @@ use crate::unix::fs::case_insensitive_path;
 use crate::util::native::NativeError;
 use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
 use derive_getters::Getters;
+use std::{collections::HashMap, path::PathBuf, time::SystemTimeError};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -29,6 +29,10 @@ pub enum LibraryError {
     ),
     #[error(transparent)]
     Native(#[from] NativeError),
+    #[error(transparent)]
+    ServiceLayer(#[from] ServiceLayerError),
+    #[error(transparent)]
+    Time(#[from] SystemTimeError),
 
     #[error("no manifest found")]
     NoManifest,
@@ -49,8 +53,12 @@ pub struct OwnedOffer {
 
 impl OwnedOffer {
     pub async fn is_installed(&self) -> bool {
-        let path =
-            parse_registry_path(&self.offer.install_check_override().as_ref().unwrap()).await;
+        // I would love to throw an error here but that's just not feasible.
+        // If you can't grab the path it may as well not be installed.
+        let Some(path) = &self.offer.install_check_override().as_ref() else {
+            return false;
+        };
+        let path = parse_registry_path(path).await;
         // If it wasn't replaced...
         if path.starts_with("[") {
             return false;
@@ -60,16 +68,22 @@ impl OwnedOffer {
         path.exists()
     }
 
-    pub async fn install_check_path(&self) -> String {
-        parse_registry_path(&self.offer.install_check_override().as_ref().unwrap())
-            .await
-            .to_str()
-            .unwrap()
-            .to_owned()
+    pub async fn install_check_path(&self) -> Result<String, ManifestError> {
+        Ok(parse_registry_path(
+            &self
+                .offer
+                .install_check_override()
+                .as_ref()
+                .ok_or(ManifestError::NoInstallPath)?,
+        )
+        .await
+        .to_str()
+        .ok_or(NativeError::Stringify)?
+        .to_owned())
     }
 
     pub async fn execute_path(&self, trial: bool) -> Result<PathBuf, LibraryError> {
-        let manifest = match self.local_manifest().await {
+        let manifest = match self.local_manifest().await? {
             Some(manifest) => manifest,
             None => return Err(LibraryError::NoManifest),
         };
@@ -92,7 +106,7 @@ impl OwnedOffer {
             return Err(LibraryError::NotInstalled);
         }
 
-        let manifest = match self.local_manifest().await {
+        let manifest = match self.local_manifest().await? {
             Some(manifest) => manifest,
             None => return Err(LibraryError::NoManifest),
         };
@@ -104,31 +118,37 @@ impl OwnedOffer {
         }
     }
 
-    pub async fn local_manifest(&self) -> Option<Box<dyn GameManifest>> {
+    pub async fn local_manifest(&self) -> Result<Option<Box<dyn GameManifest>>, ManifestError> {
         let path = if self
             .offer
             .install_check_override()
             .as_ref()
-            .unwrap()
+            .ok_or(ManifestError::NoInstallPath)?
             .contains("installerdata.xml")
         {
-            let ic_path = PathBuf::from(self.install_check_path().await);
+            let ic_path = PathBuf::from(self.install_check_path().await?);
             #[cfg(unix)]
             let ic_path = case_insensitive_path(ic_path);
             ic_path
         } else {
             let path = PathBuf::from(
-                parse_partial_registry_path(&self.offer.install_check_override().as_ref().unwrap())
-                    .await
-                    .to_str()
-                    .unwrap()
-                    .to_owned(),
+                parse_partial_registry_path(
+                    &self
+                        .offer
+                        .install_check_override()
+                        .as_ref()
+                        .ok_or(ManifestError::NoInstallPath)?,
+                )
+                .await
+                .to_str()
+                .ok_or(NativeError::Stringify)?
+                .to_owned(),
             );
 
             path.join(MANIFEST_RELATIVE_PATH)
         };
 
-        Some(manifest::read(path).await.unwrap())
+        Ok(Some(manifest::read(path).await?))
     }
 
     pub fn offer_id(&self) -> &String {
@@ -187,15 +207,18 @@ fn group_offers(products: Vec<OwnedOffer>) -> Vec<OwnedTitle> {
             true
         })();
 
-        if slug.is_none() && full_game {
-            base_products.insert(product.slug.clone(), product.clone());
-        } else if slug.is_none() && !full_game {
-            // Do nothing with this offer I suppose? It doesn't appear very useful.
-        } else {
-            product_map
-                .entry(slug.clone().unwrap())
-                .or_insert_with(Vec::new)
-                .push(product);
+        if full_game {
+            match slug {
+                Some(slug) => {
+                    product_map
+                        .entry(slug.clone())
+                        .or_insert_with(Vec::new)
+                        .push(product);
+                }
+                None => {
+                    base_products.insert(product.slug.clone(), product.clone());
+                }
+            }
         }
     }
 
@@ -218,15 +241,17 @@ impl OwnedTitle {
     }
 
     pub fn name(&self) -> String {
-        self.base_offer
+        match self
+            .base_offer
             .product
             .product()
             .base_item()
             .title()
             .as_ref()
-            .unwrap()
-            .to_owned()
-            .replace("\n", "")
+        {
+            Some(title) => title.replace("\n", "").to_owned(),
+            None => "Unknown".to_owned(),
+        }
     }
 
     pub fn base_game(&self) -> Option<OwnedOffer> {
@@ -277,47 +302,62 @@ impl GameLibrary {
         }
     }
 
-    pub async fn games(&mut self) -> &Vec<OwnedTitle> {
-        self.update_if_needed().await;
-        &self.library
+    pub async fn games(&mut self) -> Result<&Vec<OwnedTitle>, LibraryError> {
+        self.update_if_needed().await?;
+        Ok(&self.library)
     }
 
-    pub async fn title_by_base_offer(&mut self, offer_id: &str) -> Option<&OwnedTitle> {
-        self.update_if_needed().await;
-        self.library
+    pub async fn title_by_base_offer(
+        &mut self,
+        offer_id: &str,
+    ) -> Result<Option<&OwnedTitle>, LibraryError> {
+        self.update_if_needed().await?;
+        Ok(self
+            .library
+            .iter()
+            .find(|x| x.base_offer.offer.offer_id() == offer_id))
+    }
+
+    pub async fn game_by_base_offer(
+        &mut self,
+        offer_id: &str,
+    ) -> Result<Option<&OwnedOffer>, LibraryError> {
+        self.update_if_needed().await?;
+        Ok(self
+            .library
             .iter()
             .find(|x| x.base_offer.offer.offer_id() == offer_id)
+            .map(|x| &x.base_offer))
     }
 
-    pub async fn game_by_base_offer(&mut self, offer_id: &str) -> Option<&OwnedOffer> {
-        self.update_if_needed().await;
-        self.library
-            .iter()
-            .find(|x| x.base_offer.offer.offer_id() == offer_id)
-            .map(|x| &x.base_offer)
-    }
-
-    pub async fn game_by_base_slug(&mut self, slug: &str) -> Option<&OwnedOffer> {
-        self.update_if_needed().await;
-        self.library
+    pub async fn game_by_base_slug(
+        &mut self,
+        slug: &str,
+    ) -> Result<Option<&OwnedOffer>, LibraryError> {
+        self.update_if_needed().await?;
+        Ok(self
+            .library
             .iter()
             .find(|x| x.base_offer.product.product().game_slug() == slug)
-            .map(|x| &x.base_offer)
+            .map(|x| &x.base_offer))
     }
 
-    async fn update_if_needed(&mut self) {
+    async fn update_if_needed(&mut self) -> Result<(), LibraryError> {
         let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
 
         if now - self.last_request > 1200 {
-            self.request_owned_games().await;
+            self.request_owned_games().await?;
         }
+
+        Ok(())
     }
 
-    async fn request_owned_games(&mut self) {
-        self.request_page_concurrent(Locale::EnUs, 1).await.unwrap();
+    async fn request_owned_games(&mut self) -> Result<(), LibraryError> {
+        self.request_page_concurrent(Locale::EnUs, 1).await?;
+
+        Ok(())
     }
 
     async fn request_page_concurrent(
@@ -336,9 +376,12 @@ impl GameLibrary {
             let user: ServiceUser = self
                 .service_layer
                 .request(SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES, request)
-                .await
-                .unwrap();
-            user.owned_game_products().as_ref().unwrap().items().clone()
+                .await?;
+            user.owned_game_products()
+                .as_ref()
+                .ok_or(ServiceLayerError::MissingField)?
+                .items()
+                .clone()
         };
 
         let offer_ids = responses
@@ -356,19 +399,23 @@ impl GameLibrary {
                     .build()
                     .unwrap(),
             )
-            .await
-            .unwrap();
+            .await?;
 
         let mut offers: Vec<OwnedOffer> = Vec::new();
         for product in responses {
+            let def = match defs
+                .iter()
+                .find(|x| x.offer_id() == product.origin_offer_id())
+            {
+                None => {
+                    continue;
+                }
+                Some(def) => def.clone(),
+            };
             offers.push(OwnedOffer {
                 slug: product.product().game_slug().to_owned(),
                 product: product.clone(),
-                offer: defs
-                    .iter()
-                    .find(|x| x.offer_id() == product.origin_offer_id())
-                    .unwrap()
-                    .clone(),
+                offer: def,
             });
         }
 
@@ -376,8 +423,7 @@ impl GameLibrary {
         titles.sort_by(|a, b| a.name().to_lowercase().cmp(&b.name().to_lowercase()));
 
         let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
 
         self.library = titles;

@@ -265,12 +265,12 @@ impl AuthStorage {
     }
 
     pub async fn user_id(&mut self) -> Result<Option<String>, AuthError> {
-        let current = self.current();
-        if current.is_none() {
-            return Ok(None);
-        }
+        let current = match self.current() {
+            Some(current) => current,
+            None => return Ok(None),
+        };
 
-        let user_id = current.unwrap().user_id().to_owned();
+        let user_id = current.user_id().to_owned();
         self.save_if_dirty()?;
 
         Ok(Some(user_id))

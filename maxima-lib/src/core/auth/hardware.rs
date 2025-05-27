@@ -46,7 +46,10 @@ pub struct HardwareInfo {
 }
 
 #[derive(Error, Debug)]
-pub enum HardwareHashError {}
+pub enum HardwareHashError {
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
 
 impl HardwareInfo {
     #[cfg(windows)]
