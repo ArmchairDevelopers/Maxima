@@ -37,7 +37,7 @@ use tokio::{
 };
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 
-fn zstate_path(id: &str, path: &str) -> Result<PathBuf, NativeError> {
+fn zstate_path(id: &str, path: &str) -> Result<PathBuf, DownloaderError> {
     let mut path = maxima_dir()?.join("temp/downloader").join(id).join(path);
     path.set_extension("eazstate");
     std::fs::create_dir_all(path.parent().ok_or(NativeError::Parent)?)?;
@@ -49,7 +49,7 @@ trait DownloadDecoder: Send {
     fn save_state(&mut self, buf: &mut BytesMut);
     fn restore_state(&mut self, buf: &mut Bytes);
 
-    fn seek(&mut self, pos: SeekFrom);
+    fn seek(&mut self, pos: SeekFrom) -> Result<(), DownloaderError>;
 
     fn write_in_pos(&self) -> u64;
     fn write_out_pos(&self) -> u64;
@@ -85,13 +85,15 @@ impl DownloadDecoder for ZLibDeflateDecoder {
         restore_zlib_state(buf, zstream);
     }
 
-    fn seek(&mut self, pos: SeekFrom) {
+    fn seek(&mut self, pos: SeekFrom) -> Result<(), DownloaderError> {
         let mut decoder = self.decoder.lock().unwrap();
         let file = decoder.get_mut();
 
         let handle = Handle::current();
         let _ = handle.enter();
-        futures::executor::block_on(file.seek(pos)).unwrap();
+        futures::executor::block_on(file.seek(pos))?;
+
+        Ok(())
     }
 
     fn write_in_pos(&self) -> u64 {
@@ -138,12 +140,14 @@ impl DownloadDecoder for NoopDecoder {
         self.pos = buf.get_u64();
     }
 
-    fn seek(&mut self, pos: SeekFrom) {
+    fn seek(&mut self, pos: SeekFrom) -> Result<(), DownloaderError> {
         let mut file = self.writer.lock().unwrap();
 
         let handle = Handle::current();
         let _ = handle.enter();
-        futures::executor::block_on(file.seek(pos)).unwrap();
+        futures::executor::block_on(file.seek(pos))?;
+
+        Ok(())
     }
 
     fn write_in_pos(&self) -> u64 {
@@ -171,19 +175,18 @@ struct AsyncWriterWrapper<'a> {
 }
 
 impl<'a> AsyncWriterWrapper<'a> {
-    async fn new(id: String, path: String, decoder: &'a mut Box<dyn DownloadDecoder>) -> Self {
+    async fn new(id: String, path: String, decoder: &'a mut Box<dyn DownloadDecoder>) -> Result<Self, DownloaderError> {
         let inner = decoder.get_mut();
-        AsyncWriterWrapper {
+        Ok(AsyncWriterWrapper {
             id: id.to_owned(),
             path: path.to_owned(),
             zlib_state_file: std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
-                .open(zstate_path(&id, &path).unwrap())
-                .unwrap(),
+                .open(zstate_path(&id, &path)?)?,
             decoder,
             inner,
-        }
+        })
     }
 }
 
@@ -224,13 +227,13 @@ impl<'a> AsyncWrite for AsyncWriterWrapper<'a> {
     }
 }
 
-#[derive(Debug, Display)]
+#[derive(thiserror::Error, Debug)]
 pub enum DownloadError {
+    #[error("download failed ({0} bytes")]
     DownloadFailed(usize),
+    #[error("chunk failed")]
     ChunkFailed,
 }
-
-impl std::error::Error for DownloadError {}
 
 #[derive(PartialEq, Debug)]
 enum EntryDownloadState {
@@ -275,19 +278,17 @@ impl<'a> EntryDownloadRequest<'a> {
         }
     }
 
-    async fn state(context: &DownloadContext, entry: &ZipFileEntry) -> EntryDownloadState {
+    async fn state(context: &DownloadContext, entry: &ZipFileEntry) -> Result<EntryDownloadState, DownloaderError> {
         let path = context.path.join(entry.name());
 
         let file_size = File::open(&path)
-            .await
-            .unwrap()
+            .await?
             .metadata()
-            .await
-            .unwrap()
+            .await?
             .len() as i64;
 
         if file_size == 0 {
-            return EntryDownloadState::Fresh;
+            return Ok(EntryDownloadState::Fresh);
         }
 
         let entry_size = *entry.uncompressed_size();
@@ -296,10 +297,10 @@ impl<'a> EntryDownloadRequest<'a> {
         if !size_match {
             warn!("Size mismatch: {}/{}", entry_size, file_size);
             if file_size > entry_size {
-                return EntryDownloadState::Borked;
+                return Ok(EntryDownloadState::Borked);
             }
 
-            return EntryDownloadState::Borked;
+            return Ok(EntryDownloadState::Borked);
         }
 
         // We must be calculating the hash incorrectly or something
@@ -317,7 +318,7 @@ impl<'a> EntryDownloadRequest<'a> {
         //     return EntryDownloadState::Borked;
         // }
 
-        EntryDownloadState::Complete
+        Ok(EntryDownloadState::Complete)
     }
 
     async fn download(&mut self) -> Result<(), DownloadError> {
@@ -349,7 +350,7 @@ impl<'a> EntryDownloadRequest<'a> {
     }
 
     /// End is not inclusive
-    pub async fn download_range(&mut self, start: i64, end: i64) -> Result<(), DownloadError> {
+    pub async fn download_range(&mut self, start: i64, end: i64) -> Result<(), DownloaderError> {
         let offset = self.entry.data_offset();
         let range = format!("bytes={}-{}", offset + start as i64, offset + end - 1);
 
@@ -363,7 +364,7 @@ impl<'a> EntryDownloadRequest<'a> {
             Ok(res) => res,
             Err(err) => {
                 error!("Failed to download ({}): {}", self.entry.name(), err);
-                return Err(DownloadError::ChunkFailed);
+                return Err(DownloaderError::Download(DownloadError::ChunkFailed));
             }
         };
 
@@ -381,11 +382,11 @@ impl<'a> EntryDownloadRequest<'a> {
             self.entry.name().to_owned(),
             &mut self.decoder,
         )
-        .await;
+        .await?;
 
         let result = tokio::io::copy(&mut stream_reader, &mut wrapper).await;
         if result.is_err() {
-            return Err(DownloadError::ChunkFailed);
+            return Err(DownloaderError::Download(DownloadError::ChunkFailed));
         }
 
         Ok(())
@@ -518,7 +519,7 @@ impl ZipDownloader {
             path: self.path.clone(),
         };
 
-        let state = EntryDownloadRequest::state(&context, entry).await;
+        let state = EntryDownloadRequest::state(&context, entry).await?;
         if state == EntryDownloadState::Complete {
             if let Some(callback) = callback {
                 callback(*entry.compressed_size() as usize);
