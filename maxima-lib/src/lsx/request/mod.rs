@@ -11,38 +11,32 @@ pub mod profile;
 pub mod progressive_install;
 pub mod voip;
 
-use crate::core::auth::storage::{AuthError, TokenError};
-use crate::core::ecommerce::ECommerceError;
-use crate::core::service_layer::ServiceLayerError;
-use crate::core::CacheRetrievalError;
-use crate::ooa::LicenseError;
-use crate::util::native::NativeError;
-use std::convert::Infallible;
-use std::num::ParseIntError;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum LSXRequestError {
     #[error(transparent)]
-    Auth(#[from] AuthError),
+    Auth(#[from] crate::core::auth::storage::AuthError),
     #[error(transparent)]
-    ServiceLayer(#[from] ServiceLayerError),
+    ServiceLayer(#[from] crate::core::service_layer::ServiceLayerError),
     #[error(transparent)]
-    Native(#[from] NativeError),
+    Native(#[from] crate::util::native::NativeError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
-    ParseInt(#[from] ParseIntError),
+    ParseInt(#[from] std::num::ParseIntError),
     #[error(transparent)]
-    Cache(#[from] CacheRetrievalError),
+    Cache(#[from] crate::core::CacheRetrievalError),
     #[error(transparent)]
-    AuthToken(#[from] TokenError),
+    AuthToken(#[from] crate::core::auth::storage::TokenError),
     #[error(transparent)]
-    License(#[from] LicenseError),
+    License(#[from] crate::ooa::LicenseError),
     #[error(transparent)]
-    Infallible(#[from] Infallible),
+    Rtm(#[from] crate::rtm::RtmError),
     #[error(transparent)]
-    ECommerce(#[from] ECommerceError),
+    Infallible(#[from] std::convert::Infallible),
+    #[error(transparent)]
+    ECommerce(#[from] crate::core::ecommerce::ECommerceError),
 
     #[error("invalid challenge response")]
     InvalidChallengeResponse,
