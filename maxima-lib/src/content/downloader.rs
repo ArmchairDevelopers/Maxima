@@ -175,7 +175,11 @@ struct AsyncWriterWrapper<'a> {
 }
 
 impl<'a> AsyncWriterWrapper<'a> {
-    async fn new(id: String, path: String, decoder: &'a mut Box<dyn DownloadDecoder>) -> Result<Self, DownloaderError> {
+    async fn new(
+        id: String,
+        path: String,
+        decoder: &'a mut Box<dyn DownloadDecoder>,
+    ) -> Result<Self, DownloaderError> {
         let inner = decoder.get_mut();
         Ok(AsyncWriterWrapper {
             id: id.to_owned(),
@@ -278,14 +282,13 @@ impl<'a> EntryDownloadRequest<'a> {
         }
     }
 
-    async fn state(context: &DownloadContext, entry: &ZipFileEntry) -> Result<EntryDownloadState, DownloaderError> {
+    async fn state(
+        context: &DownloadContext,
+        entry: &ZipFileEntry,
+    ) -> Result<EntryDownloadState, DownloaderError> {
         let path = context.path.join(entry.name());
 
-        let file_size = File::open(&path)
-            .await?
-            .metadata()
-            .await?
-            .len() as i64;
+        let file_size = File::open(&path).await?.metadata().await?.len() as i64;
 
         if file_size == 0 {
             return Ok(EntryDownloadState::Fresh);

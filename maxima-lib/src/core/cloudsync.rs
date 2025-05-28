@@ -1,7 +1,5 @@
 use super::{
-    auth::storage::LockedAuthStorage,
-    endpoints::API_CLOUDSYNC,
-    launch::LaunchMode,
+    auth::storage::LockedAuthStorage, endpoints::API_CLOUDSYNC, launch::LaunchMode,
     library::OwnedOffer,
 };
 use crate::util::native::NativeError;
@@ -546,7 +544,8 @@ mod tests {
         let mut library = GameLibrary::new(auth.clone()).await;
         let offer = library
             .game_by_base_slug("star-wars-battlefront-2")
-            .await?.unwrap();
+            .await?
+            .unwrap();
 
         println!("Got offer");
 
@@ -568,7 +567,8 @@ mod tests {
         let mut library = GameLibrary::new(auth.clone()).await;
         let offer = library
             .game_by_base_slug("star-wars-battlefront-2")
-            .await?.unwrap();
+            .await?
+            .unwrap();
 
         println!("Got offer");
 

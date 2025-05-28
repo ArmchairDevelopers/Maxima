@@ -17,7 +17,7 @@ use super::{
     RtmError,
 };
 use crate::{
-    core::auth::storage::{AuthError, LockedAuthStorage,TokenError},
+    core::auth::storage::{AuthError, LockedAuthStorage, TokenError},
     rtm::proto::{LoginRequestV3, PlatformV1, PresenceSubscribeV1, PresenceV1, UserType},
 };
 
