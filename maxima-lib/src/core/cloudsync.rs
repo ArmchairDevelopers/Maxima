@@ -1,5 +1,5 @@
 use super::{
-    auth::storage::{AuthError, LockedAuthStorage, TokenError},
+    auth::storage::LockedAuthStorage,
     endpoints::API_CLOUDSYNC,
     launch::LaunchMode,
     library::OwnedOffer,
@@ -7,16 +7,14 @@ use super::{
 use crate::util::native::NativeError;
 use derive_getters::Getters;
 use futures::StreamExt;
-use glob::{GlobError, PatternError};
 use log::debug;
-use reqwest::{header::ToStrError, Client, ClientBuilder};
+use reqwest::{Client, ClientBuilder};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fmt::Debug,
     path::{Path, PathBuf},
 };
-use thiserror::Error;
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -25,26 +23,28 @@ use tokio::{
 const AUTH_HEADER: &str = "X-Origin-AuthToken";
 const LOCK_HEADER: &str = "X-Origin-Sync-Lock";
 
-#[derive(Error, Debug)]
+#[derive(thiserror::Error, Debug)]
 pub enum CloudSyncError {
     #[error(transparent)]
-    Auth(#[from] AuthError),
+    Auth(#[from] crate::core::auth::storage::AuthError),
     #[error(transparent)]
     Request(#[from] reqwest::Error),
     #[error(transparent)]
-    Token(#[from] TokenError),
+    Token(#[from] crate::core::auth::storage::TokenError),
     #[error(transparent)]
     Xml(#[from] quick_xml::de::DeError),
     #[error(transparent)]
-    Glob(#[from] GlobError),
+    Glob(#[from] glob::GlobError),
     #[error(transparent)]
-    Pattern(#[from] PatternError),
+    Pattern(#[from] glob::PatternError),
     #[error(transparent)]
-    ToStr(#[from] ToStrError),
+    ToStr(#[from] reqwest::header::ToStrError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Native(#[from] NativeError),
+    #[error(transparent)]
+    Library(#[from] crate::core::library::LibraryError),
 
     #[error("failed to acquire {0:?}")]
     LockAcquire(CloudSyncLockMode),
@@ -546,8 +546,7 @@ mod tests {
         let mut library = GameLibrary::new(auth.clone()).await;
         let offer = library
             .game_by_base_slug("star-wars-battlefront-2")
-            .await
-            .unwrap();
+            .await?.unwrap();
 
         println!("Got offer");
 
@@ -569,8 +568,7 @@ mod tests {
         let mut library = GameLibrary::new(auth.clone()).await;
         let offer = library
             .game_by_base_slug("star-wars-battlefront-2")
-            .await
-            .unwrap();
+            .await?.unwrap();
 
         println!("Got offer");
 
@@ -579,7 +577,7 @@ mod tests {
         let lock = client.obtain_lock(offer, CloudSyncLockMode::Write).await?;
         let res = lock.sync_write_files().await;
         lock.release().await?;
-        res.unwrap();
+        res?;
         Ok(())
     }
 }

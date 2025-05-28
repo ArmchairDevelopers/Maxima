@@ -79,7 +79,7 @@ pub async fn handle_set_presence_request(
         request
             .attr_RichPresence
             .to_owned()
-            .or(Some("Unknown".to_string()))
+            .or(Some(String::new()))
             .unwrap()
     );
 
@@ -120,12 +120,10 @@ pub async fn handle_query_presence_request(
     let presence_store = maxima.rtm().presence_store().lock().await;
 
     for user in request.Users {
-        let presence = presence_store.get(&user.to_string());
-        if presence.is_none() {
-            continue;
-        }
-
-        let presence = presence.unwrap();
+        let presence = match presence_store.get(&user.to_string()) {
+            Some(p) => p,
+            None => continue,
+        };
 
         let game = if let Some(game) = presence.game() {
             game.to_owned()
@@ -169,19 +167,14 @@ pub async fn handle_query_friends_request(
             continue;
         }
 
-        let mut presence = presence_store.get(ele.id());
-        if presence.is_none() {
-            presence = Some(
-                RichPresenceBuilder::default()
-                    .basic(BasicPresence::Offline)
-                    .status(String::new())
-                    .game(None)
-                    .build()
-                    .unwrap(),
-            );
-        }
-
-        let presence = presence.unwrap();
+        let mut presence = presence_store.get(ele.id()).unwrap_or_else(|| {
+            RichPresenceBuilder::default()
+                .basic(BasicPresence::Offline)
+                .status(String::new())
+                .game(None)
+                .build()
+                .unwrap()
+        });
 
         let mut lsx_presence = match presence.basic() {
             BasicPresence::Unknown => LSXPresence::Unknown,
