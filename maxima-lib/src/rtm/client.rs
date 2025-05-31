@@ -167,7 +167,7 @@ impl RtmClient {
         match body {
             communication_v1::Body::Presence(presence) => {
                 if presence.client_version.is_none() {
-                    return Err(RtmError::InvalidClientVersion);
+                    return Ok(());
                 }
 
                 let res: ClientVersion = serde_json::from_str(
@@ -178,7 +178,7 @@ impl RtmClient {
                 )?;
 
                 if res.client_type != "Client" && res.client_type != "LegacyClient" {
-                    return Err(RtmError::InvalidClientVersion);
+                    return Ok(());
                 }
 
                 let rich = RichPresence::from(&presence);
@@ -204,8 +204,7 @@ impl RtmClient {
             .lock()
             .await
             .access_token()
-            .await
-            .unwrap_or(Err(AuthError::NoAuthCode)?)
+            .await?
             .ok_or(AuthError::NoAuthCode)?
             .to_owned();
 

@@ -5,9 +5,7 @@ pub mod proto {
 pub mod client;
 pub mod connection;
 
-use thiserror::Error;
-
-#[derive(Error, Debug)]
+#[derive(thiserror::Error, Debug)]
 pub enum RtmError {
     #[error(transparent)]
     Auth(#[from] crate::core::auth::storage::AuthError),
@@ -19,6 +17,8 @@ pub enum RtmError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Send(#[from] tokio::sync::mpsc::error::SendError<connection::RtmRequest>),
+    #[error(transparent)]
+    Token(#[from] crate::core::auth::storage::TokenError),
 
     #[error("login failed")]
     Login,
