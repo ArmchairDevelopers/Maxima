@@ -10,7 +10,6 @@ use super::{
     endpoints::API_NUCLEUS_TOKEN,
 };
 use crate::core::auth::storage::{AuthError, TokenError};
-use crate::util::native::NativeError;
 use context::AuthContext;
 use derive_getters::Getters;
 use reqwest::{redirect, Client, Url};

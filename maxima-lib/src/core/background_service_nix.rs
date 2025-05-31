@@ -55,8 +55,12 @@ pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeErro
         None => return Err(NativeError::PidPattern),
     };
 
-    let pid = pid.get(1).unwrap().as_str();
-    Ok(pid.parse()?)
+    let pid = match  pid.get(1) {
+        Some(pid) => pid,
+        None => return Err(NativeError::PidPattern),
+    };
+
+    Ok(pid.as_str().parse()?)
 }
 
 pub async fn request_library_injection(pid: u32, path: &str) -> Result<(), NativeError> {

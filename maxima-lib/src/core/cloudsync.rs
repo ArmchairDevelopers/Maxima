@@ -507,12 +507,12 @@ impl CloudSyncClient {
             .header(AUTH_HEADER, token)
             .send()
             .await?;
-        let lock = res.headers().get("x-origin-sync-lock");
-        if lock.is_none() {
-            return Err(CloudSyncError::LockAcquire(mode));
-        }
-
-        let lock = lock.unwrap().to_str()?.to_owned();
+        let lock = match res.headers().get("x-origin-sync-lock") {
+            Some(lock) => lock.to_str()?.to_owned(),
+            None => {
+                return Err(CloudSyncError::LockAcquire(mode));
+            }
+        };
         debug!("Obtained CloudSync {:?}: {}", mode, lock);
 
         let text = res.text().await?;

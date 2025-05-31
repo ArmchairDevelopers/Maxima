@@ -412,16 +412,17 @@ impl ZipFile {
         eocd: EndOfCentralDirectory,
     ) -> Result<(), ZipError> {
         for i in 0..eocd.total_entries {
-            let result = ZipFileEntry::parse(data);
-            if let Some(err) = result.as_ref().err() {
-                return Err(ZipError::CentralDirectory {
-                    idx: i,
-                    total: eocd.total_entries,
-                    err: format!("{:?}", err).to_string(),
-                });
-            }
+            let entry = match ZipFileEntry::parse(data) {
+                Err(err) => {
+                    return Err(ZipError::CentralDirectory {
+                        idx: i,
+                        total: eocd.total_entries,
+                        err: format!("{:?}", err).to_string(),
+                    })
+                }
+                Ok(e) => e,
+            };
 
-            let entry = result.unwrap();
             self.entries.push(entry.clone());
 
             if i == 0 {
