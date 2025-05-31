@@ -17,7 +17,7 @@ use windows_service::service::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-use super::native::{module_path, NativeError};
+use super::native::{module_path, NativeError, SafeStr};
 use super::registry::launch_bootstrap;
 use is_elevated::is_elevated;
 use thiserror::Error;

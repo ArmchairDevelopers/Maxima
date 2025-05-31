@@ -47,7 +47,7 @@ pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeErro
     .await?;
 
     if output.contains("Failed to find PID") {
-        return Err(NativeError::Pid);
+        return Err(NativeError::Pid(b64));
     }
 
     let pid = match PID_PATTERN.captures(&output) {

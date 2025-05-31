@@ -109,13 +109,13 @@ pub enum NativeError {
     StringifyPath(Box<Path>),
     #[error("could not get file name from path")]
     FileName,
-    #[error("could not find PID")]
-    Pid,
+    #[error("could not find PID of `{0}`")]
+    Pid(String),
     #[error("could not find PID pattern")]
     PidPattern,
     #[cfg(target_os = "windows")]
-    #[error("failed to elevate process")]
-    Elevation,
+    #[error("failed to elevate `{0}`")]
+    Elevation(String),
     #[cfg(target_os = "windows")]
     #[error("could not find window")]
     CantFindWindow,

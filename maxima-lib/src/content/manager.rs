@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     content::{
         downloader::{DownloadError, ZipDownloader},
-        zip::{self, ZipError, ZipFileEntry},
+        zip::{self, CompressionType, ZipError, ZipFileEntry},
         ContentService,
     },
     core::{
@@ -81,14 +81,14 @@ pub enum DownloaderError {
     #[error(transparent)]
     Manifest(#[from] ManifestError),
 
-    #[error("path is not absolute")]
-    PathNotAbsolute,
+    #[error("path `{0}` is not absolute")]
+    PathNotAbsolute(PathBuf),
     #[error("failed to download range: {0}")]
     Http(StatusCode),
-    #[error("requested length exceeds entry size")]
-    EntrySize,
-    #[error("unsupported compression type")]
-    CompressionType,
+    #[error("requested length ({requested}) exceeds entry size ({entry})")]
+    EntrySize { requested: u64, entry: usize },
+    #[error("unsupported compression type `{0:?}`")]
+    CompressionType(CompressionType),
 }
 
 impl DownloadQueue {

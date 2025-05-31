@@ -51,8 +51,8 @@ pub enum RegistryError {
     #[error(transparent)]
     Native(#[from] NativeError),
 
-    #[error("key not found")]
-    Key,
+    #[error("registry key `{0}` not found")]
+    Key(String),
     #[error("install key is invalid")]
     InvalidInstallKey,
     #[error("invalid stored client path")]
@@ -228,7 +228,7 @@ pub fn read_game_path(name: &str) -> Result<PathBuf, RegistryError> {
 
     let key = match key {
         Ok(key) => key,
-        Err(_) => return Err(RegistryError::Key),
+        Err(_) => return Err(RegistryError::Key(format!("SOFTWARE\\EA Games\\{}", name))),
     };
 
     let path: String = key.get_value("Install Dir")?;
@@ -246,6 +246,7 @@ pub fn launch_bootstrap() -> Result<(), NativeError> {
 
     let verb = "runas";
     let file = path.safe_str()?;
+    let file1 = file.to_string();
     let parameters = "";
 
     let verb = verb.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
@@ -266,7 +267,7 @@ pub fn launch_bootstrap() -> Result<(), NativeError> {
 
         let err = GetLastError();
         if err == ERROR_CANCELLED {
-            return Err(NativeError::Elevation);
+            return Err(NativeError::Elevation(file1));
         }
     }
 

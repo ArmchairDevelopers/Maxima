@@ -13,6 +13,7 @@ use std::{
     fmt::Debug,
     path::{Path, PathBuf},
 };
+use thiserror::Error;
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -21,7 +22,7 @@ use tokio::{
 const AUTH_HEADER: &str = "X-Origin-AuthToken";
 const LOCK_HEADER: &str = "X-Origin-Sync-Lock";
 
-#[derive(thiserror::Error, Debug)]
+#[derive(Error, Debug)]
 pub enum CloudSyncError {
     #[error(transparent)]
     Auth(#[from] crate::core::auth::storage::AuthError),
@@ -46,9 +47,9 @@ pub enum CloudSyncError {
 
     #[error("failed to acquire {0:?}")]
     LockAcquire(CloudSyncLockMode),
-    #[error("game has no cloudsync configuration")]
-    NoConfig,
-    #[error("you are not signed in")]
+    #[error("`{0}` has no cloudsync configuration")]
+    NoConfig(String),
+    #[error("cannot cloudsync when logged out")]
     NotSignedIn,
 }
 
@@ -486,7 +487,7 @@ impl CloudSyncClient {
                 }
             }
         } else {
-            return Err(CloudSyncError::NoConfig);
+            return Err(CloudSyncError::NoConfig(offer.offer_id().clone()));
         }
 
         Ok(self.obtain_lock_raw(&id, mode, allowed_files).await?)

@@ -28,9 +28,9 @@ pub enum EOCDError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
-    #[error("not enough space for end of central directory to be read")]
-    NotEnoughSpace,
-    #[error("invalid signature {0:#10x}")]
+    #[error("not enough space for end of central directory to be read, {required} is required, {0} is available", required = ZIP_EOCD_FIXED_PART_SIZE)]
+    NotEnoughSpace(usize),
+    #[error("invalid signature `{0:#10x}` (expected `{sig:#10x}`)", sig = ZIP_EOCD_SIGNATURE)]
     Signature(u32),
 }
 
@@ -43,7 +43,7 @@ pub enum EntryError {
 
     #[error("failed to decode file name")]
     Decode,
-    #[error("invalid signature {0:#10x}")]
+    #[error("invalid signature `{0:#10x}` (expected `{sig:#10x}`)", sig = ZIP_FILE_HEADER_SIGNATURE)]
     Signature(u32),
 }
 
@@ -70,12 +70,12 @@ pub enum ZipError {
     Decode,
     #[error("failed to find extra field {id} for zip entry {name}")]
     ExtraField { id: u16, name: String },
-    #[error("not enough space for end of central directory to be read")]
-    NotEnoughSpace,
+    #[error("not enough space for end of central directory to be read, {required} is required, {0} is available", required = ZIP_EOCD_FIXED_PART_SIZE)]
+    NotEnoughSpace(usize),
     #[error("no content length found in response")]
     NoContentLength,
-    #[error("requested read was too big")]
-    ReadTooBig,
+    #[error("requested read was too big (attempted {attempted}, limit is {max}")]
+    ReadTooBig { attempted: i64, max: i64 },
     #[error("invalid signature {0:#10x}")]
     Signature(u32),
 }
@@ -243,7 +243,7 @@ struct EndOfCentralDirectory {
 impl EndOfCentralDirectory {
     pub fn parse(&mut self, data: &mut ByteBuffer) -> Result<(), EOCDError> {
         if data.len() - data.get_rpos() < ZIP_EOCD_FIXED_PART_SIZE as usize {
-            return Err(EOCDError::NotEnoughSpace);
+            return Err(EOCDError::NotEnoughSpace(data.len() - data.get_rpos()));
         }
 
         let signature = data.read_u32()?;
@@ -267,7 +267,7 @@ impl EndOfCentralDirectory {
 
     pub fn parse64(&mut self, data: &mut ByteBuffer) -> Result<(), ZipError> {
         if data.len() - data.get_rpos() < ZIP64_EOCD_FIXED_PART_SIZE as usize {
-            return Err(ZipError::NotEnoughSpace);
+            return Err(ZipError::NotEnoughSpace(data.len() - data.get_rpos()));
         }
 
         let signature = data.read_u32()?;
@@ -332,7 +332,10 @@ impl ZipFile {
 
             offset = zip.load(&mut ByteBuffer::from_vec(data.clone()), content_length)?;
             if offset > content_length {
-                return Err(ZipError::ReadTooBig);
+                return Err(ZipError::ReadTooBig {
+                    attempted: offset,
+                    max: content_length,
+                });
             }
         }
 

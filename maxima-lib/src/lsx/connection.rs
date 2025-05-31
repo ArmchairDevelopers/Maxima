@@ -63,7 +63,7 @@ pub enum LSXConnectionError {
     #[error(transparent)]
     Native(#[from] NativeError),
 
-    #[error("connection closed")]
+    #[error("LSX connection closed")]
     Closed,
     #[error("there is no active game context, LSX connection cannot be established")]
     GameContext,

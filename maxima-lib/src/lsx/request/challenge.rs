@@ -24,7 +24,7 @@ pub async fn handle_challenge_response(
     let seed = match message.attr_version.as_str() {
         "2" => 0,
         "3" => ((accept_key_bytes[0] as u16) << 8) | (accept_key_bytes[1]) as u16,
-        _ => return Err(LSXRequestError::UnknownEncryption),
+        _ => return Err(LSXRequestError::UnknownEncryption(message.attr_version)),
     };
 
     info!(

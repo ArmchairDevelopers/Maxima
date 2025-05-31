@@ -38,10 +38,10 @@ pub enum LSXRequestError {
     #[error(transparent)]
     ECommerce(#[from] crate::core::ecommerce::ECommerceError),
 
-    #[error("invalid challenge response")]
+    #[error("invalid LSX challenge response")]
     InvalidChallengeResponse,
-    #[error("unknown LSX encryption version")]
-    UnknownEncryption,
+    #[error("unknown LSX encryption version ({0})")]
+    UnknownEncryption(String),
     #[error("failed to retrieve Denuvo token")]
     Denuvo,
 }

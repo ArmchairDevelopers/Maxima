@@ -1,6 +1,6 @@
 use std::{
     cmp,
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     pin::Pin,
     prelude,
@@ -8,7 +8,6 @@ use std::{
     task,
 };
 
-use crate::util::native::{SafeParent, SafeStr};
 use crate::{
     content::{
         manager::DownloaderError,
@@ -17,7 +16,7 @@ use crate::{
     },
     util::{
         hash::hash_file_crc32,
-        native::{maxima_dir, NativeError},
+        native::{maxima_dir, NativeError, SafeParent, SafeStr},
     },
 };
 use async_compression::tokio::write::DeflateDecoder;
@@ -28,12 +27,11 @@ use flate2::bufread::DeflateDecoder as BufreadDeflateDecoder;
 use futures::{Stream, StreamExt, TryStreamExt};
 use log::{debug, error, info, warn};
 use reqwest::Client;
-use std::io::{Cursor, Read};
 use strum_macros::Display;
-use tokio::io::AsyncReadExt;
+use thiserror::Error;
 use tokio::{
     fs::{create_dir, create_dir_all, File, OpenOptions},
-    io::{AsyncSeekExt, AsyncWrite, BufReader, BufWriter},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, BufReader, BufWriter},
     runtime::Handle,
 };
 use tokio_util::compat::FuturesAsyncReadCompatExt;
@@ -232,12 +230,20 @@ impl<'a> AsyncWrite for AsyncWriterWrapper<'a> {
     }
 }
 
-#[derive(thiserror::Error, Debug)]
+#[derive(Error, Debug)]
 pub enum DownloadError {
     #[error("download failed ({0} bytes")]
     DownloadFailed(usize),
-    #[error("chunk failed")]
-    ChunkFailed,
+    #[error("failed to download chunk `{entry}`: {error}")]
+    ChunkDownload {
+        entry: String,
+        error: reqwest::Error,
+    },
+    #[error("failed to copy chunk `{entry}`: {error}")]
+    ChunkCopy {
+        entry: String,
+        error: std::io::Error,
+    },
 }
 
 #[derive(PartialEq, Debug)]
@@ -368,7 +374,10 @@ impl<'a> EntryDownloadRequest<'a> {
             Ok(res) => res,
             Err(err) => {
                 error!("Failed to download ({}): {}", self.entry.name(), err);
-                return Err(DownloaderError::Download(DownloadError::ChunkFailed));
+                return Err(DownloaderError::Download(DownloadError::ChunkDownload {
+                    entry: self.entry.name().clone(),
+                    error: err,
+                }));
             }
         };
 
@@ -389,8 +398,11 @@ impl<'a> EntryDownloadRequest<'a> {
         .await?;
 
         let result = tokio::io::copy(&mut stream_reader, &mut wrapper).await;
-        if result.is_err() {
-            return Err(DownloaderError::Download(DownloadError::ChunkFailed));
+        if let Err(err) = result {
+            return Err(DownloaderError::Download(DownloadError::ChunkCopy {
+                entry: self.entry.name().clone(),
+                error: err,
+            }));
         }
 
         Ok(())
@@ -417,7 +429,7 @@ impl ZipDownloader {
     {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
-            return Err(DownloaderError::PathNotAbsolute);
+            return Err(DownloaderError::PathNotAbsolute(path));
         }
 
         let manifest = ZipFile::fetch(zip_url).await?;
@@ -461,7 +473,10 @@ impl ZipDownloader {
                 let available_length = std::cmp::min(length, entry_size);
 
                 if available_length > compressed_data.len() as u64 {
-                    return Err(DownloaderError::EntrySize);
+                    return Err(DownloaderError::EntrySize {
+                        requested: available_length,
+                        entry: compressed_data.len(),
+                    });
                 }
 
                 Bytes::copy_from_slice(&compressed_data[..available_length as usize])
@@ -474,8 +489,8 @@ impl ZipDownloader {
 
                 Bytes::from(decompressed_data)
             }
-            _ => {
-                return Err(DownloaderError::CompressionType);
+            any => {
+                return Err(DownloaderError::CompressionType(any.to_owned()));
             }
         };
 

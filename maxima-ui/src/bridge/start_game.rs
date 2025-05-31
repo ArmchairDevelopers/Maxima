@@ -42,7 +42,7 @@ pub async fn start_game_request(
         args,
     )
     .await;
-    if result.is_err() {
-        error!("Failed to start game! Reason: {}", result.err().unwrap());
+    if let Err(err) = result {
+        error!("Failed to start game! Reason: {}/{:?}", err, err);
     }
 }

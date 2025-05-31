@@ -34,14 +34,14 @@ pub enum LibraryError {
     #[error(transparent)]
     Time(#[from] SystemTimeError),
 
-    #[error("no manifest found")]
-    NoManifest,
-    #[error("game was not installed")]
-    NotInstalled,
-    #[error("no execute path found")]
-    NoPath,
-    #[error("version info unavailable")]
-    NoVersion,
+    #[error("`{0}` has no manifest found")]
+    NoManifest(String),
+    #[error("`{0}` was not installed")]
+    NotInstalled(String),
+    #[error("`{0}`'s execute path was not found")]
+    NoPath(String),
+    #[error("`{0}`'s version info is unavailable")]
+    NoVersion(String),
 }
 
 #[derive(Clone, Getters)]
@@ -74,7 +74,7 @@ impl OwnedOffer {
                 .offer
                 .install_check_override()
                 .as_ref()
-                .ok_or(ManifestError::NoInstallPath)?,
+                .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?,
         )
         .await
         .safe_str()?
@@ -84,7 +84,7 @@ impl OwnedOffer {
     pub async fn execute_path(&self, trial: bool) -> Result<PathBuf, LibraryError> {
         let manifest = match self.local_manifest().await? {
             Some(manifest) => manifest,
-            None => return Err(LibraryError::NoManifest),
+            None => return Err(LibraryError::NoManifest(self.slug.clone())),
         };
 
         let path = if let Some(path) = manifest.execute_path(trial) {
@@ -96,24 +96,24 @@ impl OwnedOffer {
         if let Some(path) = path {
             Ok(parse_registry_path(path).await)
         } else {
-            Err(LibraryError::NoPath)
+            Err(LibraryError::NoPath(self.slug.clone()))
         }
     }
 
     pub async fn installed_version(&self) -> Result<String, LibraryError> {
         if !self.is_installed().await {
-            return Err(LibraryError::NotInstalled);
+            return Err(LibraryError::NotInstalled(self.slug.clone()));
         }
 
         let manifest = match self.local_manifest().await? {
             Some(manifest) => manifest,
-            None => return Err(LibraryError::NoManifest),
+            None => return Err(LibraryError::NoManifest(self.slug.clone())),
         };
 
         if let Some(version) = manifest.version() {
             Ok(version)
         } else {
-            Err(LibraryError::NoVersion)
+            Err(LibraryError::NoVersion(self.slug.clone()))
         }
     }
 
@@ -122,7 +122,7 @@ impl OwnedOffer {
             .offer
             .install_check_override()
             .as_ref()
-            .ok_or(ManifestError::NoInstallPath)?
+            .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?
             .contains("installerdata.xml")
         {
             let ic_path = PathBuf::from(self.install_check_path().await?);
@@ -136,7 +136,7 @@ impl OwnedOffer {
                         .offer
                         .install_check_override()
                         .as_ref()
-                        .ok_or(ManifestError::NoInstallPath)?,
+                        .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?,
                 )
                 .await
                 .safe_str()?

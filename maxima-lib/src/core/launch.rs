@@ -52,12 +52,14 @@ pub enum LaunchError {
     GamePathOffline,
     #[error("game path not found")]
     GamePath,
-    #[error("game is not installed")]
-    NotInstalled,
+    #[error("`{0}` is not installed")]
+    NotInstalled(String),
     #[error("bootstrap was not found! Please re-install maxima")]
     BootstrapMissing,
-    #[error("content ID was specified as an offer ID when launching in OnlineOffline mode")]
-    ContentIdAsOfferId,
+    #[error(
+        "content ID (`{0}`) was specified as an offer ID when launching in OnlineOffline mode"
+    )]
+    ContentIdAsOfferId(String),
 }
 
 pub enum StartupStage {
@@ -163,7 +165,7 @@ pub async fn start_game(
         }
 
         if content_id.starts_with("Origin.OFR") {
-            return Err(LaunchError::ContentIdAsOfferId);
+            return Err(LaunchError::ContentIdAsOfferId(content_id.clone()));
         }
     }
 
@@ -176,7 +178,7 @@ pub async fn start_game(
             };
 
             if !offer.is_installed().await {
-                return Err(LaunchError::NotInstalled);
+                return Err(LaunchError::NotInstalled(offer.offer_id().clone()));
             }
 
             let content_id = offer.offer().content_id().to_owned();

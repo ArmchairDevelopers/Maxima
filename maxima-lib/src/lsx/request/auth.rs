@@ -27,7 +27,7 @@ pub async fn handle_auth_code_request(
         Ok(auth_code) => auth_code,
         Err(err) => {
             error!(
-                "Failed to retrieve LSX auth code for '{}': {:?}",
+                "Failed to retrieve LSX auth code for '{}': {}",
                 client_id, err
             );
 
