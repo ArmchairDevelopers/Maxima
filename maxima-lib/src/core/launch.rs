@@ -14,7 +14,11 @@ use crate::{
         library::LibraryError, library::OwnedOffer, service_layer::ServiceLayerError, Maxima,
     },
     ooa::{needs_license_update, request_and_save_license, LicenseAuth, LicenseError},
-    util::{native::NativeError, registry::bootstrap_path, simple_crypto},
+    util::{
+        native::{NativeError, SafeParent, SafeStr},
+        registry::bootstrap_path,
+        simple_crypto,
+    },
 };
 use thiserror::Error;
 
@@ -201,14 +205,10 @@ pub async fn start_game(
         return Err(LaunchError::GamePath);
     };
 
-    let dir = path
-        .parent()
-        .ok_or(NativeError::Parent)?
-        .to_str()
-        .ok_or(NativeError::Stringify)?;
+    let dir = path.safe_parent()?.safe_str()?;
     #[cfg(unix)]
     let path = case_insensitive_path(path.clone());
-    let path = path.to_str().ok_or(NativeError::Stringify)?;
+    let path = path.safe_str()?;
     info!("Game path: {}", path);
 
     #[cfg(unix)]
@@ -284,11 +284,7 @@ pub async fn start_game(
     let launch_id = Uuid::new_v4().to_string();
 
     child
-        .current_dir(
-            PathBuf::from(path)
-                .parent()
-                .unwrap_or(Err(NativeError::Parent)?),
-        )
+        .current_dir(PathBuf::from(path).safe_parent()?)
         .env("MXLaunchId", launch_id.to_owned())
         .env("EAAuthCode", "unavailable")
         .env("EAEgsProxyIpcPort", "0")

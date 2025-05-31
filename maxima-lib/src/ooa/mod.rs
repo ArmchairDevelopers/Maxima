@@ -17,7 +17,7 @@ use base64::{engine::general_purpose, DecodeError, Engine};
 use crate::core::{auth::hardware::HardwareInfo, endpoints::API_PROXY_NOVAFUSION_LICENSES};
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
-use crate::util::native::NativeError;
+use crate::util::native::{NativeError, SafeParent, SafeStr};
 use lazy_static::lazy_static;
 use quick_xml::DeError;
 use regex::Regex;
@@ -202,7 +202,7 @@ pub async fn request_and_save_license(
     mut game_path: PathBuf,
 ) -> Result<(), LicenseError> {
     if game_path.is_file() {
-        game_path = game_path.parent().ok_or(NativeError::Parent)?.to_path_buf();
+        game_path = game_path.safe_parent()?.to_path_buf();
     }
 
     let state = detect_ooa_state(game_path.clone());
@@ -371,7 +371,7 @@ pub fn get_license_dir() -> Result<PathBuf, NativeError> {
 
     let path = format!(
         "{}/drive_c/{}",
-        wine_prefix_dir()?.to_str().ok_or(NativeError::Stringify)?,
+        wine_prefix_dir()?.safe_str()?,
         LICENSE_PATH.to_string()
     );
     create_dir_all(&path)?;

@@ -41,8 +41,7 @@ pub async fn nucleus_auth_exchange<'a>(
         .headers()
         .get("location")
         .ok_or(AuthError::Header("location".to_string()))?
-        .to_str()
-        .unwrap_or(Err(NativeError::Stringify)?)
+        .to_str()?
         .to_owned();
 
     // Failed, the user either has 2fa enabled or something went wrong

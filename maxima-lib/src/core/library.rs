@@ -13,7 +13,7 @@ use super::{
 };
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
-use crate::util::native::NativeError;
+use crate::util::native::{NativeError, SafeStr};
 use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
 use derive_getters::Getters;
 use std::{collections::HashMap, path::PathBuf, time::SystemTimeError};
@@ -77,8 +77,7 @@ impl OwnedOffer {
                 .ok_or(ManifestError::NoInstallPath)?,
         )
         .await
-        .to_str()
-        .ok_or(NativeError::Stringify)?
+        .safe_str()?
         .to_owned())
     }
 
@@ -140,8 +139,7 @@ impl OwnedOffer {
                         .ok_or(ManifestError::NoInstallPath)?,
                 )
                 .await
-                .to_str()
-                .ok_or(NativeError::Stringify)?
+                .safe_str()?
                 .to_owned(),
             );
 

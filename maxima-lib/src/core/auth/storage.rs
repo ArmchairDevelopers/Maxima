@@ -5,6 +5,7 @@ use crate::core::auth::hardware::HardwareHashError;
 use crate::ooa::LicenseError;
 use crate::util::native::{maxima_dir, NativeError};
 use log::info;
+use reqwest::header::ToStrError;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -57,6 +58,8 @@ pub enum AuthError {
     Request(#[from] reqwest::Error),
     #[error(transparent)]
     PCSign(#[from] HardwareHashError),
+    #[error(transparent)]
+    HeaderStr(#[from] http::header::ToStrError),
 
     #[error("no token was provided")]
     NoToken,

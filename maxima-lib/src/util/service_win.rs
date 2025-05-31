@@ -223,7 +223,7 @@ pub fn is_service_valid() -> Result<bool, BackgroundServiceError> {
 
     let config = service.query_config()?;
     let config_path = PathBuf::from({
-        let path = config.executable_path.to_str().ok_or(NativeError::Stringify)?;
+        let path = config.executable_path.safe_str()?;
         if path.starts_with("\"") && path.ends_with("\"") {
             &path[1..path.len() - 1]
         } else {

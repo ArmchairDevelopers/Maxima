@@ -8,6 +8,7 @@ use std::{
     task,
 };
 
+use crate::util::native::{SafeParent, SafeStr};
 use crate::{
     content::{
         manager::DownloaderError,
@@ -40,7 +41,7 @@ use tokio_util::compat::FuturesAsyncReadCompatExt;
 fn zstate_path(id: &str, path: &str) -> Result<PathBuf, DownloaderError> {
     let mut path = maxima_dir()?.join("temp/downloader").join(id).join(path);
     path.set_extension("eazstate");
-    std::fs::create_dir_all(path.parent().ok_or(NativeError::Parent)?)?;
+    std::fs::create_dir_all(path.safe_parent()?)?;
     Ok(path)
 }
 
@@ -489,8 +490,8 @@ impl ZipDownloader {
         let file_path = self.path.join(entry.name());
 
         if !file_path.exists() {
-            if !file_path.parent().ok_or(NativeError::Parent)?.exists() {
-                create_dir_all(&file_path.parent().ok_or(NativeError::Parent)?).await?;
+            if !file_path.safe_parent()?.exists() {
+                create_dir_all(&file_path.safe_parent()?).await?;
             }
 
             if entry.name().ends_with("/") && !file_path.exists() {
@@ -548,7 +549,7 @@ impl ZipDownloader {
                 let mut buf = Bytes::from(tokio::fs::read(state_file).await?);
                 decoder.restore_state(&mut buf);
             } else {
-                tokio::fs::create_dir_all(state_file.parent().ok_or(NativeError::Parent)?).await?;
+                tokio::fs::create_dir_all(state_file.safe_parent()?).await?;
             }
         }
 

@@ -2,7 +2,7 @@ use super::{
     auth::storage::LockedAuthStorage, endpoints::API_CLOUDSYNC, launch::LaunchMode,
     library::OwnedOffer,
 };
-use crate::util::native::NativeError;
+use crate::util::native::{NativeError, SafeParent, SafeStr};
 use derive_getters::Getters;
 use futures::StreamExt;
 use log::debug;
@@ -296,7 +296,7 @@ impl<'a> CloudSyncLock<'a> {
                 path, self.manifest.file[i].attr_size
             );
 
-            tokio::fs::create_dir_all(path.parent().ok_or(NativeError::Parent)?).await?;
+            tokio::fs::create_dir_all(path.safe_parent()?).await?;
             let mut file = OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -475,7 +475,7 @@ impl CloudSyncClient {
             let criteria: CloudSyncSaveFileCriteria = quick_xml::de::from_str(config)?;
             for include in criteria.include {
                 let path = substitute_paths(include.value)?;
-                let paths = glob::glob(path.to_str().ok_or(NativeError::Stringify)?)?;
+                let paths = glob::glob(path.safe_str()?)?;
                 for path in paths {
                     let path = path?;
                     if path.is_dir() {

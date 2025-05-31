@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{
     unix::wine::{run_wine_command, CommandType},
-    util::native::{module_path, NativeError},
+    util::native::{module_path, NativeError, SafeParent, SafeStr},
 };
 
 lazy_static! {
@@ -36,11 +36,9 @@ pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeErro
     let b64 = general_purpose::STANDARD.encode(serde_json::to_string(&launch_args)?);
     let output = run_wine_command(
         module_path()?
-            .parent()
-            .ok_or(NativeError::Parent)?
+            .safe_parent()?
             .join("wine-helper.exe")
-            .to_str()
-            .ok_or(NativeError::Stringify)?,
+            .safe_str()?,
         Some(vec!["get_pid", b64.as_str()]),
         None,
         true,
@@ -72,11 +70,9 @@ pub async fn request_library_injection(pid: u32, path: &str) -> Result<(), Nativ
     let b64 = general_purpose::STANDARD.encode(serde_json::to_string(&launch_args)?);
     run_wine_command(
         module_path()?
-            .parent()
-            .ok_or(NativeError::Parent)?
+            .safe_parent()?
             .join("wine-helper.exe")
-            .to_str()
-            .ok_or(NativeError::Stringify)?,
+            .safe_str()?,
         Some(vec!["inject", b64.as_str()]),
         None,
         false,

@@ -58,6 +58,28 @@ pub enum WineError {
     #[error("couldn't find suitable wine release")]
     Fetch,
 }
+pub trait SafeParent {
+    fn safe_parent(&self) -> Result<&Path, NativeError>;
+}
+
+pub trait SafeStr {
+    fn safe_str(&self) -> Result<&str, NativeError>;
+}
+
+impl SafeParent for PathBuf {
+    fn safe_parent(&self) -> Result<&Path, NativeError> {
+        match self.parent() {
+            Some(parent) => Ok(parent),
+            None => Err(NativeError::Parent(self.safe_str()?.to_owned())),
+        }
+    }
+}
+impl SafeStr for Path {
+    fn safe_str(&self) -> Result<&str, NativeError> {
+        self.to_str()
+            .ok_or(NativeError::StringifyPath(Box::from(self)))
+    }
+}
 
 #[derive(Error, Debug)]
 pub enum NativeError {
@@ -79,10 +101,12 @@ pub enum NativeError {
 
     #[error("missing `{0}` environment variable")]
     MissingEnvironmentVariable(String),
-    #[error("could not get the parent directory")]
-    Parent,
-    #[error("could not convert path to a string")]
+    #[error("could not get the parent directory of `{0:?}`")]
+    Parent(String),
+    #[error("could not convert `&str` to a `String`")]
     Stringify,
+    #[error("could not convert `{0:?}` to a string")]
+    StringifyPath(Box<Path>),
     #[error("could not get file name from path")]
     FileName,
     #[error("could not find PID")]
