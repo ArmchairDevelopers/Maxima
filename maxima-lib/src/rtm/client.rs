@@ -32,17 +32,18 @@ macro_rules! send_rtm_request {
         {
             fn _rtm_transform(
                 fut: impl Future<Output = Result<communication_v1::Body, RtmError>> + Send,
-            ) -> impl Future<Output = Option<$response_comm_name>> + Send {
+            ) -> impl Future<Output = Result<$response_comm_name, RtmError>> + Send {
                 async move {
-                    match fut.await {
-                        Ok(communication_v1::Body::Success(success)) => match success.body {
+                    match fut.await? {
+                        communication_v1::Body::Success(success) => match success.body {
                             Some(body) => match body {
-                                success_v1::Body::$response_body_name(data) => Some(data),
-                                _ => None,
+                                success_v1::Body::$response_body_name(data) => Ok(data),
+                                any => Err(RtmError::InvalidResponse(any)),
                             },
-                            None => None,
-                        },
-                        _ => None,
+                            None => Err(RtmError::NoBody),
+                        }
+                        communication_v1::Body::Error(err) => Err(RtmError::V1(err)),
+                        any => Err(RtmError::InvalidVariant(any)),
                     }
                 }
             }
@@ -231,7 +232,7 @@ impl RtmClient {
             client_version: serde_json::to_string(&client_version)?,
             session_key: None,
             force_disconnect_session_key: None,
-        }).await.ok_or(RtmError::Login)?;
+        }).await?;
 
         for ele in res.connected_sessions {
             let platform = PlatformV1::try_from(ele.platform)?;

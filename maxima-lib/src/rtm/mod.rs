@@ -5,7 +5,9 @@ pub mod proto {
 pub mod client;
 pub mod connection;
 
-#[derive(thiserror::Error, Debug)]
+use thiserror::Error;
+
+#[derive(Error, Debug)]
 pub enum RtmError {
     #[error(transparent)]
     Auth(#[from] crate::core::auth::storage::AuthError),
@@ -20,12 +22,18 @@ pub enum RtmError {
     #[error(transparent)]
     Token(#[from] crate::core::auth::storage::TokenError),
 
+    #[error("RTM error ({code}/{msg}: {body:?})", code = .0.error_message, msg = .0.error_message, body = .0.body)]
+    V1(proto::ErrorV1),
     #[error("login failed")]
     Login,
     #[error("response had no body")]
     NoBody,
     #[error("invalid or missing client version")]
     InvalidClientVersion,
-    #[error("got unhandled RPC update {0:?}")]
+    #[error("invalid message variant `{0:?}`")]
+    InvalidVariant(proto::communication_v1::Body),
+    #[error("invalid response variant `{0:?}`")]
+    InvalidResponse(proto::success_v1::Body),
+    #[error("got unhandled RTM update `{0:?}`")]
     UnhandledUpdate(proto::communication_v1::Body),
 }
