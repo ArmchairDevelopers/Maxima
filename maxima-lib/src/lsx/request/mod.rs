@@ -26,7 +26,7 @@ pub enum LSXRequestError {
     #[error(transparent)]
     ParseInt(#[from] std::num::ParseIntError),
     #[error(transparent)]
-    Cache(#[from] crate::core::CacheRetrievalError),
+    Cache(#[from] crate::core::error::CacheRetrievalError),
     #[error(transparent)]
     AuthToken(#[from] crate::core::auth::storage::TokenError),
     #[error(transparent)]

@@ -5,6 +5,7 @@ pub mod cloudsync;
 pub mod concurrency;
 pub mod ecommerce;
 pub mod endpoints;
+pub mod error;
 pub mod launch;
 pub mod library;
 pub mod locale;
@@ -67,23 +68,6 @@ use crate::{
     rtm::client::{BasicPresence, RtmClient},
     util::native::{maxima_dir, NativeError},
 };
-
-mod error;
-
-#[derive(Error, Debug)]
-pub enum CacheRetrievalError {
-    #[error(transparent)]
-    Native(#[from] NativeError),
-    #[error(transparent)]
-    ServiceLayer(#[from] ServiceLayerError),
-    #[error(transparent)]
-    Request(#[from] reqwest::Error),
-    #[error(transparent)]
-    Io(#[from] io::Error),
-
-    #[error("incapable of pulling {0} from cache")]
-    Incapable(String),
-}
 
 #[derive(Clone, IntoStaticStr)]
 pub enum MaximaEvent {
@@ -369,7 +353,7 @@ impl Maxima {
         &self,
         id: &str,
         image: &ServiceImage,
-    ) -> Result<(), CacheRetrievalError> {
+    ) -> Result<(), error::CacheRetrievalError> {
         let path = self.cached_avatar_path(
             id,
             image.width().unwrap_or(727),
@@ -394,7 +378,7 @@ impl Maxima {
         id: &str,
         width: u16,
         height: u16,
-    ) -> Result<PathBuf, CacheRetrievalError> {
+    ) -> Result<PathBuf, error::CacheRetrievalError> {
         let path = self.cached_avatar_path(id, width, height)?;
         if !path.exists() {
             self.player_by_id(id).await?;
@@ -405,7 +389,7 @@ impl Maxima {
         }
 
         if !path.exists() {
-            return Err(CacheRetrievalError::Incapable(id.to_string()));
+            return Err(error::CacheRetrievalError::Incapable(id.to_string()));
         }
 
         Ok(path)

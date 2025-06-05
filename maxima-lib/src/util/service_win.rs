@@ -17,36 +17,16 @@ use windows_service::service::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
+use super::BackgroundServiceControlError;
 use super::native::{module_path, NativeError, SafeStr};
 use super::registry::launch_bootstrap;
 use is_elevated::is_elevated;
-use thiserror::Error;
 
 pub const SERVICE_NAME: &str = "MaximaBackgroundService";
 pub const SERVICE_DISPLAY_NAME: &str = "Maxima Background Service";
 
-#[derive(Error, Debug)]
-pub enum BackgroundServiceError {
-    #[error(transparent)]
-    Native(#[from] NativeError),
-    #[error(transparent)]
-    WindowsService(#[from] windows_service::Error),
-    #[error(transparent)]
-    Nul(#[from] prost::alloc::ffi::NulError),
 
-    #[error("failed to find service when configuring security")]
-    Absent,
-    #[error("failed to set service security attributes: `{0}`")]
-    SecurityAttributes(std::io::Error),
-    #[error("unable to convert security descriptor to string: `{0}`")]
-    SecurityDescriptorToString(std::io::Error),
-    #[error("unable to query service object security: `{0}`")]
-    ServiceObjectSecurity(std::io::Error),
-    #[error("unable to convert SDDL string to security descriptor: `{0}`")]
-    StringToSecurityDescriptor(std::io::Error),
-}
-
-pub fn register_service() -> Result<(), BackgroundServiceError> {
+pub fn register_service() -> Result<(), BackgroundServiceControlError> {
     let service_manager = service_manager(true)?;
 
     let service_info = ServiceInfo {
@@ -96,7 +76,7 @@ pub fn register_service() -> Result<(), BackgroundServiceError> {
     Ok(())
 }
 
-pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
+pub unsafe fn init_service_security() -> Result<(), BackgroundServiceControlError> {
     let hscm = OpenSCManagerA(
         std::ptr::null(),
         CString::new("ServicesActive")?.as_ptr(),
@@ -110,7 +90,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     );
 
     if hservice.is_null() {
-        return Err(BackgroundServiceError::Absent);
+        return Err(BackgroundServiceControlError::Absent);
     }
 
     // Query the service object security
@@ -128,7 +108,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
         let last_error = std::io::Error::last_os_error();
         let raw_error = (&last_error).raw_os_error().unwrap() as u32;
         if raw_error != winapi::shared::winerror::ERROR_INSUFFICIENT_BUFFER {
-            return Err(BackgroundServiceError::ServiceObjectSecurity(last_error));
+            return Err(BackgroundServiceControlError::ServiceObjectSecurity(last_error));
         }
     }
 
@@ -146,7 +126,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     );
 
     if result == 0 {
-        return Err(BackgroundServiceError::ServiceObjectSecurity(
+        return Err(BackgroundServiceControlError::ServiceObjectSecurity(
             std::io::Error::last_os_error(),
         ));
     }
@@ -163,7 +143,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     );
 
     if result == 0 {
-        return Err(BackgroundServiceError::SecurityDescriptorToString(
+        return Err(BackgroundServiceControlError::SecurityDescriptorToString(
             std::io::Error::last_os_error(),
         ));
     }
@@ -188,7 +168,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     );
 
     if result == 0 {
-        return Err(BackgroundServiceError::StringToSecurityDescriptor(
+        return Err(BackgroundServiceControlError::StringToSecurityDescriptor(
             std::io::Error::last_os_error(),
         ));
     }
@@ -201,7 +181,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     );
 
     if result == 0 {
-        return Err(BackgroundServiceError::SecurityAttributes(
+        return Err(BackgroundServiceControlError::SecurityAttributes(
             std::io::Error::last_os_error(),
         ));
     }
@@ -209,7 +189,7 @@ pub unsafe fn init_service_security() -> Result<(), BackgroundServiceError> {
     Ok(())
 }
 
-pub fn is_service_valid() -> Result<bool, BackgroundServiceError> {
+pub fn is_service_valid() -> Result<bool, BackgroundServiceControlError> {
     let service_manager = service_manager(false)?;
 
     let result =
@@ -243,7 +223,7 @@ pub fn is_service_valid() -> Result<bool, BackgroundServiceError> {
     Ok(true)
 }
 
-pub fn is_service_running() -> Result<bool, BackgroundServiceError> {
+pub fn is_service_running() -> Result<bool, BackgroundServiceControlError> {
     let service_manager = service_manager(false)?;
 
     let service =
@@ -253,7 +233,7 @@ pub fn is_service_running() -> Result<bool, BackgroundServiceError> {
     Ok(state == ServiceState::Running)
 }
 
-pub async fn start_service() -> Result<(), BackgroundServiceError> {
+pub async fn start_service() -> Result<(), BackgroundServiceControlError> {
     let service_manager = service_manager(false)?;
 
     let service_result =
@@ -268,7 +248,7 @@ pub async fn start_service() -> Result<(), BackgroundServiceError> {
     Ok(())
 }
 
-pub async fn stop_service() -> Result<(), BackgroundServiceError> {
+pub async fn stop_service() -> Result<(), BackgroundServiceControlError> {
     let service_manager = service_manager(false)?;
 
     let service_result =
@@ -283,7 +263,7 @@ pub async fn stop_service() -> Result<(), BackgroundServiceError> {
     Ok(())
 }
 
-pub fn register_service_user() -> Result<(), BackgroundServiceError> {
+pub fn register_service_user() -> Result<(), BackgroundServiceControlError> {
     if !is_elevated() {
         launch_bootstrap()?;
         return Ok(());
@@ -294,7 +274,7 @@ pub fn register_service_user() -> Result<(), BackgroundServiceError> {
     Ok(())
 }
 
-fn service_manager(create: bool) -> Result<ServiceManager, BackgroundServiceError> {
+fn service_manager(create: bool) -> Result<ServiceManager, BackgroundServiceControlError> {
     let mut manager_access = ServiceManagerAccess::CONNECT;
     if create {
         manager_access |= ServiceManagerAccess::CREATE_SERVICE;

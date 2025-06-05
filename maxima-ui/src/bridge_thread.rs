@@ -114,6 +114,10 @@ pub enum BackendError {
     #[error(transparent)]
     Auth(#[from] AuthError),
     #[error(transparent)]
+    BackgroundServiceControl(#[from] maxima::util::BackgroundServiceControlError),
+    #[error(transparent)]
+    BackgroundServiceClient(#[from] maxima::core::error::BackgroundServiceClientError),
+    #[error(transparent)]
     ContentManager(#[from] ContentManagerError),
     #[error(transparent)]
     Library(#[from] LibraryError),
