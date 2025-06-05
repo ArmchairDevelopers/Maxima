@@ -1,13 +1,5 @@
-use anyhow::{Ok, Result};
 use egui::Context;
 use log::{error, info, warn};
-
-use std::{
-    panic,
-    path::PathBuf,
-    sync::mpsc::{Receiver, Sender},
-    time::{Duration, SystemTime},
-};
 
 use crate::{
     bridge::{
@@ -20,13 +12,31 @@ use crate::{
     GameDetails, GameInfo, GameSettings,
 };
 use maxima::{
-    content::manager::{ContentManager, QueuedGameBuilder},
-    core::{
-        manifest::{self, ManifestError, MANIFEST_RELATIVE_PATH},
-        service_layer::ServicePlayer,
-        LockedMaxima, Maxima, MaximaOptionsBuilder,
+    content::manager::{
+        ContentManager, ContentManagerError, QueuedGameBuilder, QueuedGameBuilderError,
     },
-    util::registry::{check_registry_validity, set_up_registry},
+    core::{
+        auth::storage::AuthError,
+        library::LibraryError,
+        manifest::{self, ManifestError, MANIFEST_RELATIVE_PATH},
+        service_layer::{
+            ServiceGameImagesRequestBuilderError, ServiceHeroBackgroundImageRequestBuilderError,
+            ServiceLayerError, ServicePlayer,
+        },
+        LockedMaxima, Maxima, MaximaCreationError, MaximaOptionsBuilder, MaximaOptionsBuilderError,
+    },
+    lsx::service::LSXServerError,
+    util::{
+        native::NativeError,
+        registry::{check_registry_validity, set_up_registry, RegistryError},
+    },
+};
+use std::sync::mpsc::{SendError, TryRecvError};
+use std::{
+    panic,
+    path::PathBuf,
+    sync::mpsc::{Receiver, Sender},
+    time::{Duration, SystemTime},
 };
 
 pub struct InteractThreadLoginResponse {
@@ -44,7 +54,8 @@ pub struct InteractThreadFriendListResponse {
 
 pub struct InteractThreadGameDetailsResponse {
     pub slug: String,
-    pub response: Result<GameDetails>,
+    // TODO(headassbtw): this
+    pub response: anyhow::Result<GameDetails>,
 }
 
 pub struct InteractThreadLocateGameFailure {
@@ -96,6 +107,43 @@ pub struct BridgeThread {
 
     pub rtm_listener: Receiver<MaximaEventResponse>,
     pub rtm_commander: Sender<MaximaEventRequest>, // currently unused except for shutdown
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum BackendError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+    #[error(transparent)]
+    ContentManager(#[from] ContentManagerError),
+    #[error(transparent)]
+    Library(#[from] LibraryError),
+    #[error(transparent)]
+    LSXServer(#[from] LSXServerError),
+    #[error(transparent)]
+    MaximaCreation(#[from] MaximaCreationError),
+    #[error(transparent)]
+    MaximaOptionsBuilder(#[from] MaximaOptionsBuilderError),
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error(transparent)]
+    QueuedGameBuilder(#[from] QueuedGameBuilderError),
+    #[error(transparent)]
+    RegistryError(#[from] RegistryError),
+    #[error(transparent)]
+    SendResponse(#[from] SendError<MaximaLibResponse>),
+    #[error(transparent)]
+    SendImageCacheLoaderCommand(#[from] SendError<UIImageCacheLoaderCommand>),
+    #[error(transparent)]
+    ServiceGameImagesRequestBuilder(#[from] ServiceGameImagesRequestBuilderError),
+    #[error(transparent)]
+    ServiceHeroBackgroundImageRequestBuilder(#[from] ServiceHeroBackgroundImageRequestBuilderError),
+    #[error(transparent)]
+    ServiceLayer(#[from] ServiceLayerError),
+    #[error(transparent)]
+    TryRecv(#[from] TryRecvError),
+
+    #[error("tried to perform an action that requires being logged in, but was logged out")]
+    LoggedOut,
 }
 
 impl BridgeThread {
@@ -166,7 +214,7 @@ impl BridgeThread {
         rtm_responder: Sender<MaximaEventResponse>,
         remote_provider_channel: Sender<UIImageCacheLoaderCommand>,
         ctx: &Context,
-    ) -> Result<()> {
+    ) -> Result<(), BackendError> {
         // first things first check registry
         // the flow is different for windows/linux but windows needs an extra user prompt,
         // so we're doing both here, instead of selectively cfg'd functions!
@@ -231,11 +279,8 @@ impl BridgeThread {
 
         let logged_in = {
             let maxima = maxima_arc.lock().await;
-            if maxima.start_lsx(maxima_arc.clone()).await.is_ok() {
-                info!("LSX started");
-            } else {
-                info!("LSX failed to start!");
-            }
+            maxima.start_lsx(maxima_arc.clone()).await?;
+            info!("LSX started");
 
             let mut auth_storage = maxima.auth_storage().lock().await;
             auth_storage.logged_in().await?
@@ -254,7 +299,9 @@ impl BridgeThread {
                         let channel = backend_responder.clone();
                         let maxima = maxima_arc.clone();
                         let context = ctx.clone();
-                        async move { login_oauth(maxima, channel, &context).await }.await?;
+                        async move { login_oauth(maxima, channel, &context).await }
+                            .await
+                            .expect("// TODO(headassbtw): panic message");
                         break 'outer;
                     }
                     MaximaLibRequest::ShutdownRequest => return Ok(()),
@@ -277,10 +324,10 @@ impl BridgeThread {
                 crate::ui_image::UIImageType::Avatar(user.id().to_string()),
                 user.player()
                     .as_ref()
-                    .unwrap()
+                    .ok_or(ServiceLayerError::MissingField)?
                     .avatar()
                     .as_ref()
-                    .unwrap()
+                    .ok_or(ServiceLayerError::MissingField)?
                     .medium()
                     .path()
                     .to_string(),
@@ -315,11 +362,9 @@ impl BridgeThread {
                     if let Some(offer) = ctx.offer() {
                         if playing_cache.is_none() {
                             playing_cache = Some(offer.slug().clone());
-                            backend_responder
-                                .send(MaximaLibResponse::ActiveGameChanged(Some(
-                                    offer.slug().clone(),
-                                )))
-                                .unwrap();
+                            backend_responder.send(MaximaLibResponse::ActiveGameChanged(Some(
+                                offer.slug().clone(),
+                            )))?;
                         }
                     }
                 } else {
@@ -330,15 +375,13 @@ impl BridgeThread {
                 }
 
                 if let Some(dl) = maxima.content_manager().current() {
-                    backend_responder
-                        .send(MaximaLibResponse::DownloadProgressChanged(
-                            dl.offer_id().to_string(),
-                            InteractThreadDownloadProgressResponse {
-                                bytes: dl.bytes_downloaded(),
-                                bytes_total: dl.bytes_total(),
-                            },
-                        ))
-                        .unwrap();
+                    backend_responder.send(MaximaLibResponse::DownloadProgressChanged(
+                        dl.offer_id().to_string(),
+                        InteractThreadDownloadProgressResponse {
+                            bytes: dl.bytes_downloaded(),
+                            bytes_total: dl.bytes_total(),
+                        },
+                    ))?;
                 }
 
                 for ev in maxima.consume_pending_events() {
@@ -346,8 +389,7 @@ impl BridgeThread {
                         maxima::core::MaximaEvent::ReceivedLSXRequest(_, _) => {}
                         maxima::core::MaximaEvent::InstallFinished(offer_id) => {
                             backend_responder
-                                .send(MaximaLibResponse::DownloadFinished(offer_id))
-                                .unwrap();
+                                .send(MaximaLibResponse::DownloadFinished(offer_id))?;
                             Self::update_queue(maxima.content_manager(), backend_responder.clone());
                         }
                     }
@@ -386,7 +428,7 @@ impl BridgeThread {
                     let channel = backend_responder.clone();
                     let maxima = maxima_arc.clone();
                     let context = ctx.clone();
-                    async move { game_details_request(maxima, slug.clone(), channel, &context).await }.await?;
+                    async move { game_details_request(maxima, slug.clone(), channel, &context).await }.await.expect("TODO: FIX");
                 }
                 MaximaLibRequest::LocateGameRequest(path) => {
                     #[cfg(unix)]
