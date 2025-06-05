@@ -3,6 +3,7 @@ use log::debug;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
+use crate::core::error::BackgroundServiceClientError;
 use crate::util::native::NativeError;
 use crate::util::registry::{set_up_registry, RegistryError};
 use is_elevated::is_elevated;

@@ -6,7 +6,7 @@ pub enum BackgroundServiceClientError {
     Native(#[from] crate::util::native::NativeError),
     #[cfg(windows)]
     #[error(transparent)]
-    Inject(#[from] dll_syringe::InjectError),
+    Inject(#[from] dll_syringe::error::InjectError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
