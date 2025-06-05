@@ -40,7 +40,6 @@ pub enum DownloadError {
     Http(String),
 }
 
-#[cfg(target_os = "linux")]
 #[derive(Error, Debug)]
 pub enum WineError {
     #[error(transparent)]
@@ -89,7 +88,6 @@ pub enum NativeError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Download(#[from] DownloadError),
-    #[cfg(target_os = "linux")]
     #[error(transparent)]
     Wine(#[from] WineError),
     #[error(transparent)]
@@ -117,19 +115,17 @@ pub enum NativeError {
     Pid(String),
     #[error("could not find PID pattern")]
     PidPattern,
-    #[cfg(target_os = "windows")]
+
+    // Windows
+
     #[error("failed to elevate `{0}`")]
     Elevation(String),
-    #[cfg(target_os = "windows")]
     #[error("could not get module file name")]
     CantFindModuleFileName,
-    #[cfg(target_os = "windows")]
     #[error("could not open process")]
     CantFindProcess,
-    #[cfg(target_os = "windows")]
     #[error("could not find window")]
     CantFindWindow,
-    #[cfg(target_os = "windows")]
     #[error("could not run command. exit code `{0}`")]
     Command(i32),
 }
