@@ -53,6 +53,8 @@ pub enum RegistryError {
 
     #[error("registry key `{0}` not found")]
     Key(String),
+    #[error("failed to get `{value}` of registry key `{key}`")]
+    Value { value: String, key: String },
     #[error("install key is invalid")]
     InvalidInstallKey,
     #[error("invalid stored client path")]
@@ -109,7 +111,6 @@ async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
         let hkey = HKEY_LOCAL_MACHINE as HKEY;
         let mut handle = ptr::null_mut();
 
-        // TODO(headassbtw): implement errors for these rather than `Ok(None)`
         unsafe {
             if RegOpenKeyExW(
                 hkey,
@@ -119,7 +120,7 @@ async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
                 &mut handle,
             ) != 0
             {
-                return Ok(None);
+                return Err(RegistryError::Key(sub_key.to_string()));
             }
 
             let dw_type = ptr::null_mut();
@@ -135,12 +136,12 @@ async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
             ) != 0
             {
                 RegCloseKey(handle);
-                return Ok(None);
+                return Err(RegistryError::Value{ value: value_name.to_string(), key: sub_key.to_string() });
             }
 
             if dw_size <= 0 {
                 RegCloseKey(handle);
-                return Ok(None);
+                return Err(RegistryError::Value{ value: value_name.to_string(), key: sub_key.to_string() });
             }
 
             let mut buf: Vec<u16> = vec![0; dw_size as usize / 2];
@@ -154,7 +155,7 @@ async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
             ) != 0
             {
                 RegCloseKey(handle);
-                return Ok(None);
+                return Err(RegistryError::Value{ value: value_name.to_string(), key: sub_key.to_string() });
             }
 
             RegCloseKey(handle);
