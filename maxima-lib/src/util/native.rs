@@ -82,6 +82,12 @@ impl SafeStr for Path {
     }
 }
 
+impl SafeParent for Path {
+    fn safe_parent(&self) -> Result<&Path, NativeError> {
+        self.parent().ok_or(NativeError::Parent(self.safe_str()?.to_owned()))
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum NativeError {
     #[error(transparent)]

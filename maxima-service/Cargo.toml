@@ -21,6 +21,7 @@ actix-web = "4.8.0"
 sha2 = "0.10.7"
 derive_more = "0.99.17"
 hex = "0.4.3"
+thiserror = "2.0.12"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3.9", features = [ "memoryapi", "handleapi", "synchapi", "wincon", "consoleapi" ] }
