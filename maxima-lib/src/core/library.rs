@@ -14,7 +14,7 @@ use super::{
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
 use crate::util::native::{NativeError, SafeStr};
-use crate::util::registry::{parse_partial_registry_path, parse_registry_path};
+use crate::util::registry::{parse_partial_registry_path, parse_registry_path, RegistryError};
 use derive_getters::Getters;
 use std::{collections::HashMap, path::PathBuf, time::SystemTimeError};
 use thiserror::Error;
@@ -29,6 +29,8 @@ pub enum LibraryError {
     ),
     #[error(transparent)]
     Native(#[from] NativeError),
+    #[error(transparent)]
+    Registry(#[from] RegistryError),
     #[error(transparent)]
     ServiceLayer(#[from] ServiceLayerError),
     #[error(transparent)]
@@ -58,7 +60,10 @@ impl OwnedOffer {
         let Some(path) = &self.offer.install_check_override().as_ref() else {
             return false;
         };
-        let path = parse_registry_path(path).await;
+        let path = match parse_registry_path(path).await {
+            Ok(path) => path,
+            Err(_) => return false,
+        };
         // If it wasn't replaced...
         if path.starts_with("[") {
             return false;
@@ -76,7 +81,7 @@ impl OwnedOffer {
                 .as_ref()
                 .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?,
         )
-        .await
+        .await?
         .safe_str()?
         .to_owned())
     }
@@ -94,7 +99,7 @@ impl OwnedOffer {
         };
 
         if let Some(path) = path {
-            Ok(parse_registry_path(path).await)
+            Ok(parse_registry_path(path).await?)
         } else {
             Err(LibraryError::NoPath(self.slug.clone()))
         }
@@ -138,7 +143,7 @@ impl OwnedOffer {
                         .as_ref()
                         .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?,
                 )
-                .await
+                .await?
                 .safe_str()?
                 .to_owned(),
             );

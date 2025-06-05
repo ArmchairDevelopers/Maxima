@@ -1,7 +1,6 @@
 pub mod dip;
 pub mod pre_dip;
 
-use crate::util::native::NativeError;
 use dip::DiPManifest;
 use pre_dip::PreDiPManifest;
 use quick_xml::DeError;
@@ -15,7 +14,9 @@ pub enum ManifestError {
     #[error(transparent)]
     Xml(#[from] DeError),
     #[error(transparent)]
-    Native(#[from] NativeError),
+    Native(#[from] crate::util::native::NativeError),
+    #[error(transparent)]
+    Registry(#[from] crate::util::registry::RegistryError),
 
     #[error("failed to decode DiPManifest. Weird encoding?")]
     Decode,

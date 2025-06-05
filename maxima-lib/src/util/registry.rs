@@ -101,7 +101,7 @@ pub fn check_registry_validity() -> Result<(), RegistryError> {
 }
 
 #[cfg(windows)]
-async fn read_reg_key(path: &str) -> Option<String> {
+async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
     if let (Some(hkey_segment), Some(value_segment)) = (path.find('\\'), path.rfind('\\')) {
         let sub_key = &path[(hkey_segment + 1)..value_segment];
         let value_name = &path[(value_segment + 1)..];
@@ -109,6 +109,7 @@ async fn read_reg_key(path: &str) -> Option<String> {
         let hkey = HKEY_LOCAL_MACHINE as HKEY;
         let mut handle = ptr::null_mut();
 
+        // TODO(headassbtw): implement errors for these rather than `Ok(None)`
         unsafe {
             if RegOpenKeyExW(
                 hkey,
@@ -118,7 +119,7 @@ async fn read_reg_key(path: &str) -> Option<String> {
                 &mut handle,
             ) != 0
             {
-                return None;
+                return Ok(None);
             }
 
             let dw_type = ptr::null_mut();
@@ -134,12 +135,12 @@ async fn read_reg_key(path: &str) -> Option<String> {
             ) != 0
             {
                 RegCloseKey(handle);
-                return None;
+                return Ok(None);
             }
 
             if dw_size <= 0 {
                 RegCloseKey(handle);
-                return None;
+                return Ok(None);
             }
 
             let mut buf: Vec<u16> = vec![0; dw_size as usize / 2];
@@ -153,66 +154,66 @@ async fn read_reg_key(path: &str) -> Option<String> {
             ) != 0
             {
                 RegCloseKey(handle);
-                return None;
+                return Ok(None);
             }
 
             RegCloseKey(handle);
-            return Some(String::from_utf16_lossy(&buf[..buf.len() - 1]));
+            return Ok(Some(String::from_utf16_lossy(&buf[..buf.len() - 1])));
         }
     }
 
-    None
+    Ok(None)
 }
 
 #[cfg(unix)]
-async fn read_reg_key(path: &str) -> Option<String> {
+async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
     use crate::unix::wine::get_mx_wine_registry_value;
-    get_mx_wine_registry_value(path).await
+    Ok(get_mx_wine_registry_value(path).await?)
 }
 
-pub async fn parse_registry_path(key: &str) -> PathBuf {
+pub async fn parse_registry_path(key: &str) -> Result<PathBuf, RegistryError> {
     let mut parts = key
         .split(|c| c == '[' || c == ']')
         .filter(|s| !s.is_empty());
 
     let path = if let (Some(first), Some(second)) = (parts.next(), parts.next()) {
-        let path = match read_reg_key(first).await {
+        let path = match read_reg_key(first).await? {
             Some(path) => path.replace("\\", "/").replace("//", "/"),
-            None => return PathBuf::from(key.to_owned()),
+            None => return Ok(PathBuf::from(key.to_owned())),
         };
 
         let second = second.replace("\\", "/");
         let second = second.strip_prefix("/").unwrap_or(&second);
 
-        return [path, second.to_owned()].iter().collect();
+        return Ok([path, second.to_owned()].iter().collect());
     } else {
         PathBuf::from(key.to_owned())
     };
 
     #[cfg(unix)]
     let path = case_insensitive_path(path);
-    path
+    Ok(path)
 }
 
-pub async fn parse_partial_registry_path(key: &str) -> PathBuf {
+pub async fn parse_partial_registry_path(key: &str) -> Result<PathBuf, RegistryError> {
     let mut parts = key
         .split(|c| c == '[' || c == ']')
         .filter(|s| !s.is_empty());
 
     let path = if let (Some(first), Some(_second)) = (parts.next(), parts.next()) {
-        let path = match read_reg_key(first).await {
+        let path = match read_reg_key(first).await? {
             Some(path) => path.replace("\\", "/"),
-            None => return PathBuf::from(key.to_owned()),
+            None => return Ok(PathBuf::from(key.to_owned())),
         };
 
-        return PathBuf::from(path.to_owned());
+        return Ok(PathBuf::from(path.to_owned()));
     } else {
         PathBuf::from(key.to_owned())
     };
 
     #[cfg(unix)]
     let path = case_insensitive_path(path);
-    path
+    Ok(path)
 }
 
 #[cfg(windows)]
@@ -472,16 +473,15 @@ pub fn bootstrap_path() -> Result<PathBuf, NativeError> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn bootstrap_path() -> PathBuf {
-    module_path()
-        .parent()
-        .unwrap()
+pub fn bootstrap_path() -> Result<PathBuf, NativeError> {
+    Ok(module_path()?
+        .safe_parent()?
         .join("bundle")
         .join("osx")
         .join("MaximaBootstrap.app")
         .join("Contents")
         .join("MacOS")
-        .join("maxima-bootstrap")
+        .join("maxima-bootstrap"))
 }
 
 #[cfg(unix)]

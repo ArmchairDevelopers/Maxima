@@ -53,6 +53,8 @@ pub enum WineError {
         output: String,
         exit: std::process::ExitStatus,
     },
+    #[error("could not find runtime `{0}`")]
+    MissingRuntime(String),
     #[error("runtime `{0}` is not implemented")]
     UnimplementedRuntime(String),
     #[error("couldn't find suitable wine release")]
@@ -109,6 +111,8 @@ pub enum NativeError {
     StringifyPath(Box<Path>),
     #[error("could not get file name from path")]
     FileName,
+    #[error("could not get the next path component of `{0}`")]
+    PathComponentNext(Box<Path>),
     #[error("could not find PID of `{0}`")]
     Pid(String),
     #[error("could not find PID pattern")]
@@ -116,6 +120,12 @@ pub enum NativeError {
     #[cfg(target_os = "windows")]
     #[error("failed to elevate `{0}`")]
     Elevation(String),
+    #[cfg(target_os = "windows")]
+    #[error("could not get module file name")]
+    CantFindModuleFileName,
+    #[cfg(target_os = "windows")]
+    #[error("could not open process")]
+    CantFindProcess,
     #[cfg(target_os = "windows")]
     #[error("could not find window")]
     CantFindWindow,

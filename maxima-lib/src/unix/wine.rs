@@ -24,7 +24,8 @@ use xz2::read::XzDecoder;
 
 use crate::util::{
     github::{fetch_github_release, fetch_github_releases, github_download_asset, GithubRelease},
-    native::{maxima_dir, DownloadError, NativeError, WineError},
+    native::{maxima_dir, DownloadError, NativeError, SafeParent, SafeStr, WineError},
+    registry::RegistryError
 };
 
 lazy_static! {
@@ -164,7 +165,7 @@ pub(crate) async fn install_runtime(
     runtimes: &[LutrisRuntime],
 ) -> Result<(), NativeError> {
     info!("Downloading {key}");
-    let runtime = runtimes.iter().find(|r| r.name == key).unwrap();
+    let runtime = runtimes.iter().find(|r| r.name == key).ok_or(NativeError::Wine(WineError::UnimplementedRuntime(key.to_string())))?;
     let mut versions = versions()?;
     let path = wine_dir()?.join(key);
     let runtime_ver = match key {
@@ -353,8 +354,12 @@ fn extract_archive<R: Read + Sized>(
         let mut entry = entry?;
         let entry_path = entry.path()?;
 
+        let next = match entry_path.components().next() {
+            Some(next) => next,
+            None => { return Err(NativeError::PathComponentNext(entry_path.clone().into())); },
+        };
         let destination_path =
-            dir.join(entry_path.strip_prefix(entry_path.components().next().unwrap())?);
+            dir.join(entry_path.strip_prefix(next)?);
         if let Some(parent_dir) = destination_path.parent() {
             create_dir_all(parent_dir)?;
         }
@@ -365,7 +370,7 @@ fn extract_archive<R: Read + Sized>(
     Ok(())
 }
 
-pub async fn setup_wine_registry() -> Result<()> {
+pub async fn setup_wine_registry() -> Result<(), NativeError> {
     let mut reg_content = "Windows Registry Editor Version 5.00\n\n".to_string();
     // This supports text values only at the moment
     // if you need a dword - implement it
@@ -402,24 +407,24 @@ pub async fn setup_wine_registry() -> Result<()> {
         }
     }
 
-    let path = maxima_dir().unwrap().join("temp").join("wine.reg");
-    let _ = tokio::fs::create_dir_all(path.parent().unwrap());
+    let path = maxima_dir()?.join("temp").join("wine.reg");
+    tokio::fs::create_dir_all(path.safe_parent()?).await?;
 
     {
         let mut reg_file = tokio::fs::File::create(&path).await?;
-        reg_file.write_all(reg_content.as_bytes()).await;
+        reg_file.write_all(reg_content.as_bytes()).await?;
     }
 
     run_wine_command(
         "regedit",
-        Some(vec![path.to_str().unwrap()]),
+        Some(vec![path.safe_str()?]),
         None,
         false,
         CommandType::Run,
     )
     .await?;
 
-    let _ = tokio::fs::remove_file(path).await;
+    tokio::fs::remove_file(path).await?;
 
     Ok(())
 }
@@ -464,13 +469,13 @@ async fn parse_wine_registry(file_path: &str) -> WineRegistry {
     registry_map.clone()
 }
 
-pub async fn parse_mx_wine_registry() -> WineRegistry {
-    let path = wine_prefix_dir().unwrap().join("system.reg");
+pub async fn parse_mx_wine_registry() -> Result<WineRegistry, NativeError> {
+    let path = wine_prefix_dir()?.join("system.reg");
     if !path.exists() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
 
-    parse_wine_registry(path.to_str().unwrap()).await
+    Ok(parse_wine_registry(path.safe_str()?).await)
 }
 
 pub async fn invalidate_mx_wine_registry() {
@@ -488,8 +493,8 @@ fn normalize_key(key: &str) -> String {
     }
 }
 
-pub async fn get_mx_wine_registry_value(query_key: &str) -> Option<String> {
-    let registry_map = parse_mx_wine_registry().await;
+pub async fn get_mx_wine_registry_value(query_key: &str) -> Result<Option<String>, RegistryError> {
+    let registry_map = parse_mx_wine_registry().await?;
     let normalized_query_key = normalize_key(query_key);
 
     let value = if let Some(value) = registry_map.get(&normalized_query_key) {
@@ -500,5 +505,5 @@ pub async fn get_mx_wine_registry_value(query_key: &str) -> Option<String> {
         registry_map.get(&wow6432_query_key).cloned()
     };
 
-    value.map(|x| x.replace("Z:", "").replace("\\", "/"))
+    Ok(value.map(|x| x.replace("Z:", "").replace("\\", "/")))
 }
