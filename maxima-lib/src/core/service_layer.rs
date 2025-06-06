@@ -524,12 +524,12 @@ impl ServiceAvailableBuild {
     pub fn to_string(&self) -> String {
         let mut str = self.game_version.to_owned().unwrap_or("UnkVer".to_owned());
 
-        if self.download_type.is_some() {
-            str += &("/".to_owned() + &self.download_type.as_ref().unwrap().to_string());
+        if let Some(download_type) = &self.download_type {
+            str += &("/".to_owned() + &*download_type.to_string());
         }
 
-        if self.build_live_date.is_some() {
-            str += &(" - ".to_owned() + &self.build_live_date.as_ref().unwrap());
+        if let Some(build_live_date) = &self.build_live_date {
+            str += &(" - ".to_owned() + build_live_date);
         }
 
         str

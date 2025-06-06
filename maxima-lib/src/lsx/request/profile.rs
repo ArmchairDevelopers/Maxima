@@ -1,7 +1,8 @@
 use log::{debug, info};
 
 use crate::core::service_layer::{
-    ServiceFriends, ServiceGetMyFriendsRequestBuilder, SERVICE_REQUEST_GETMYFRIENDS,
+    ServiceFriends, ServiceGetMyFriendsRequestBuilder, ServiceLayerError,
+    SERVICE_REQUEST_GETMYFRIENDS,
 };
 use crate::{
     lsx::{
@@ -30,7 +31,10 @@ pub async fn handle_profile_request(
     let user = maxima.local_user().await?;
     let path = platform_path(maxima.avatar_image(&user.id(), 208, 208).await?);
 
-    let player = user.player().as_ref().unwrap();
+    let player = user
+        .player()
+        .as_ref()
+        .unwrap_or(Err(ServiceLayerError::MissingField)?);
     let name = player.unique_name();
     debug!("Got profile for {} {:?}", &name, path);
 

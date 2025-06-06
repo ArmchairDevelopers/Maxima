@@ -1,6 +1,7 @@
 use egui::Context;
 use std::sync::mpsc::{Receiver, Sender};
 
+use crate::bridge_thread::BackendError;
 use log::info;
 use maxima::core::{
     service_layer::{
@@ -8,7 +9,6 @@ use maxima::core::{
     },
     LockedMaxima,
 };
-use crate::bridge_thread::BackendError;
 
 // TODO(headassbtw): integrate this into the enum too (out of scope for the PR i wrote this in)
 pub struct EventThreadFriendStatusResponse {
@@ -64,7 +64,8 @@ impl EventThread {
                     .offset(0)
                     .limit(100)
                     .is_mutual_friends_enabled(false)
-                    .build().unwrap(),
+                    .build()
+                    .unwrap(),
             )
             .await?;
 
