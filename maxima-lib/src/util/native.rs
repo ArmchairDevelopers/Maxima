@@ -84,7 +84,8 @@ impl SafeStr for Path {
 
 impl SafeParent for Path {
     fn safe_parent(&self) -> Result<&Path, NativeError> {
-        self.parent().ok_or(NativeError::Parent(self.safe_str()?.to_owned()))
+        self.parent()
+            .ok_or(NativeError::Parent(self.safe_str()?.to_owned()))
     }
 }
 
@@ -123,7 +124,6 @@ pub enum NativeError {
     PidPattern,
 
     // Windows
-
     #[error("failed to elevate `{0}`")]
     Elevation(String),
     #[error("could not get module file name")]

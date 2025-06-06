@@ -1,7 +1,7 @@
 use actix_web::{error, http::header::ContentType, HttpResponse};
 use reqwest::StatusCode;
-use windows_service::service;
 use thiserror::Error;
+use windows_service::service;
 
 #[derive(Error, Debug)]
 pub enum ServerError {
@@ -17,14 +17,14 @@ pub enum ServerError {
     Service(#[from] windows_service::Error),
 
     #[error("attempted to inject into invalid process")]
-    InvalidInjectionTarget
+    InvalidInjectionTarget,
 }
 
 impl error::ResponseError for ServerError {
     fn status_code(&self) -> StatusCode {
         match self {
             ServerError::InvalidInjectionTarget => StatusCode::BAD_REQUEST,
-            _ => StatusCode::INTERNAL_SERVER_ERROR
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 

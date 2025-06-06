@@ -136,12 +136,18 @@ async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
             ) != 0
             {
                 RegCloseKey(handle);
-                return Err(RegistryError::Value{ value: value_name.to_string(), key: sub_key.to_string() });
+                return Err(RegistryError::Value {
+                    value: value_name.to_string(),
+                    key: sub_key.to_string(),
+                });
             }
 
             if dw_size <= 0 {
                 RegCloseKey(handle);
-                return Err(RegistryError::Value{ value: value_name.to_string(), key: sub_key.to_string() });
+                return Err(RegistryError::Value {
+                    value: value_name.to_string(),
+                    key: sub_key.to_string(),
+                });
             }
 
             let mut buf: Vec<u16> = vec![0; dw_size as usize / 2];
@@ -155,7 +161,10 @@ async fn read_reg_key(path: &str) -> Result<Option<String>, RegistryError> {
             ) != 0
             {
                 RegCloseKey(handle);
-                return Err(RegistryError::Value{ value: value_name.to_string(), key: sub_key.to_string() });
+                return Err(RegistryError::Value {
+                    value: value_name.to_string(),
+                    key: sub_key.to_string(),
+                });
             }
 
             RegCloseKey(handle);

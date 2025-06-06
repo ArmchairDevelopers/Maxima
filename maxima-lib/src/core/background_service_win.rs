@@ -16,7 +16,10 @@ pub struct ServiceLibraryInjectionRequest {
     pub path: String,
 }
 
-pub async fn request_library_injection(pid: u32, path: &str) -> Result<(), BackgroundServiceClientError> {
+pub async fn request_library_injection(
+    pid: u32,
+    path: &str,
+) -> Result<(), BackgroundServiceClientError> {
     debug!("Injecting {}", path);
 
     if is_elevated() {

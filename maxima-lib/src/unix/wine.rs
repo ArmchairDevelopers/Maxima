@@ -25,7 +25,7 @@ use xz2::read::XzDecoder;
 use crate::util::{
     github::{fetch_github_release, fetch_github_releases, github_download_asset, GithubRelease},
     native::{maxima_dir, DownloadError, NativeError, SafeParent, SafeStr, WineError},
-    registry::RegistryError
+    registry::RegistryError,
 };
 
 lazy_static! {
@@ -165,7 +165,12 @@ pub(crate) async fn install_runtime(
     runtimes: &[LutrisRuntime],
 ) -> Result<(), NativeError> {
     info!("Downloading {key}");
-    let runtime = runtimes.iter().find(|r| r.name == key).ok_or(NativeError::Wine(WineError::UnimplementedRuntime(key.to_string())))?;
+    let runtime = runtimes
+        .iter()
+        .find(|r| r.name == key)
+        .ok_or(NativeError::Wine(WineError::UnimplementedRuntime(
+            key.to_string(),
+        )))?;
     let mut versions = versions()?;
     let path = wine_dir()?.join(key);
     let runtime_ver = match key {
@@ -356,10 +361,11 @@ fn extract_archive<R: Read + Sized>(
 
         let next = match entry_path.components().next() {
             Some(next) => next,
-            None => { return Err(NativeError::PathComponentNext(entry_path.clone().into())); },
+            None => {
+                return Err(NativeError::PathComponentNext(entry_path.clone().into()));
+            }
         };
-        let destination_path =
-            dir.join(entry_path.strip_prefix(next)?);
+        let destination_path = dir.join(entry_path.strip_prefix(next)?);
         if let Some(parent_dir) = destination_path.parent() {
             create_dir_all(parent_dir)?;
         }

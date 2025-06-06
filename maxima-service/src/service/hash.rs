@@ -1,3 +1,4 @@
+use maxima::util::native::NativeError;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
@@ -7,7 +8,6 @@ use winapi::um::handleapi::CloseHandle;
 use winapi::um::processthreadsapi::OpenProcess;
 use winapi::um::psapi::GetModuleFileNameExW;
 use winapi::um::winnt::PROCESS_QUERY_INFORMATION;
-use maxima::util::native::NativeError;
 
 pub fn get_sha256_hash_of_pid(pid: u32) -> Result<[u8; 32], NativeError> {
     unsafe {

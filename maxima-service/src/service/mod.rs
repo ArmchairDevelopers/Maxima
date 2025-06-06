@@ -129,19 +129,24 @@ fn run_service(shutdown_rx: Receiver<()>) -> Result<(), self::ServerError> {
     info!("Started Background Service");
 
     thread::spawn(|| {
-        actix_web::rt::System::new().block_on(async || -> std::io::Result<()> {
-            use actix_web::{App, HttpServer};
+        actix_web::rt::System::new()
+            .block_on(async || -> std::io::Result<()> {
+                use actix_web::{App, HttpServer};
 
-            let _ = HttpServer::new(|| {
-                App::new()
-                    .service(req_set_up_registry)
-                    .service(req_inject_library)
-            })
+                let _ = HttpServer::new(|| {
+                    App::new()
+                        .service(req_set_up_registry)
+                        .service(req_inject_library)
+                })
                 .bind(("127.0.0.1", BACKGROUND_SERVICE_PORT))?
                 .run()
                 .await;
-            Ok(())
-        }()).expect(&format!("Failed to bind to 127.0.0.1:{}", BACKGROUND_SERVICE_PORT));
+                Ok(())
+            }())
+            .expect(&format!(
+                "Failed to bind to 127.0.0.1:{}",
+                BACKGROUND_SERVICE_PORT
+            ));
     });
 
     let _ = shutdown_rx.recv();
