@@ -28,8 +28,8 @@ use eframe::egui_glow;
 use egui_extras::{Size, StripBuilder};
 use egui_glow::glow;
 
-use bridge_thread::{BackendError, BridgeThread, InteractThreadLocateGameResponse};
 use app_bg_renderer::AppBgRenderer;
+use bridge_thread::{BackendError, BridgeThread, InteractThreadLocateGameResponse};
 use game_view_bg_renderer::GameViewBgRenderer;
 use renderers::{app_bg_renderer, game_view_bg_renderer};
 use translation_manager::{positional_replace, TranslationManager};
