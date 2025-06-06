@@ -16,7 +16,8 @@ use maxima::{
         ContentManager, ContentManagerError, QueuedGameBuilder, QueuedGameBuilderError,
     },
     core::{
-        auth::storage::AuthError,
+        auth::storage::{AuthError, TokenError},
+        launch::LaunchError,
         library::LibraryError,
         manifest::{self, ManifestError, MANIFEST_RELATIVE_PATH},
         service_layer::{
@@ -39,6 +40,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+// TODO(headassbtw): integrate these all into the enums
 pub struct InteractThreadLoginResponse {
     pub you: ServicePlayer,
 }
@@ -54,8 +56,7 @@ pub struct InteractThreadFriendListResponse {
 
 pub struct InteractThreadGameDetailsResponse {
     pub slug: String,
-    // TODO(headassbtw): this
-    pub response: anyhow::Result<GameDetails>,
+    pub response: GameDetails,
 }
 
 pub struct InteractThreadLocateGameFailure {
@@ -95,7 +96,8 @@ pub enum MaximaLibResponse {
     GameDetailsResponse(InteractThreadGameDetailsResponse),
     LocateGameResponse(InteractThreadLocateGameResponse),
     // Alerts, rather than responses:
-    InteractionThreadDiedResponse,
+    CriticalError(Box<BackendError>),
+    NonFatalError(Box<BackendError>),
     ActiveGameChanged(Option<String>),
     DownloadProgressChanged(String, InteractThreadDownloadProgressResponse),
     DownloadFinished(String),
@@ -119,6 +121,8 @@ pub enum BackendError {
     BackgroundServiceClient(#[from] maxima::core::error::BackgroundServiceClientError),
     #[error(transparent)]
     ContentManager(#[from] ContentManagerError),
+    #[error(transparent)]
+    Launch(#[from] LaunchError),
     #[error(transparent)]
     Library(#[from] LibraryError),
     #[error(transparent)]
@@ -144,8 +148,12 @@ pub enum BackendError {
     #[error(transparent)]
     ServiceLayer(#[from] ServiceLayerError),
     #[error(transparent)]
+    Token(#[from] TokenError),
+    #[error(transparent)]
     TryRecv(#[from] TryRecvError),
 
+    #[error("backend-frontend communication channel disconnected")]
+    ChannelDisconnected,
     #[error("tried to perform an action that requires being logged in, but was logged out")]
     LoggedOut,
 }
@@ -193,11 +201,10 @@ impl BridgeThread {
                 &context,
             )
             .await;
-            if let Err(result) = result {
+            if let Err(err) = result {
                 die_fallback_transmitter
-                    .send(MaximaLibResponse::InteractionThreadDiedResponse)
+                    .send(MaximaLibResponse::CriticalError(Box::from(err)))
                     .unwrap();
-                panic!("Interact thread failed! {}", result);
             } else {
                 info!("Interact thread shut down")
             }
@@ -298,7 +305,7 @@ impl BridgeThread {
                     continue;
                 }
 
-                match request.unwrap() {
+                match request? {
                     MaximaLibRequest::LoginRequestOauth => {
                         let channel = backend_responder.clone();
                         let maxima = maxima_arc.clone();
@@ -404,35 +411,32 @@ impl BridgeThread {
                 continue;
             }
 
-            match request? {
+            let action = match request? {
                 MaximaLibRequest::LoginRequestOauth | MaximaLibRequest::StartService => {
-                    error!("bro tried to log in twice")
+                    error!("bro tried to log in twice");
+                    Ok(())
                 }
                 MaximaLibRequest::GetGamesRequest => {
                     let channel = backend_responder.clone();
                     let channel1 = remote_provider_channel.clone();
                     let maxima = maxima_arc.clone();
                     let context = ctx.clone();
-                    tokio::task::spawn(async move {
-                        get_games_request(maxima, channel, channel1, &context).await
-                    });
-                    tokio::task::yield_now().await;
+                    async move { get_games_request(maxima, channel, channel1, &context).await }
+                        .await
                 }
                 MaximaLibRequest::GetFriendsRequest => {
                     let channel = backend_responder.clone();
                     let channel1 = remote_provider_channel.clone();
                     let maxima = maxima_arc.clone();
                     let context = ctx.clone();
-                    tokio::task::spawn(async move {
-                        get_friends_request(maxima, channel, channel1, &context).await
-                    });
-                    tokio::task::yield_now().await;
+                    async move { get_friends_request(maxima, channel, channel1, &context).await }
+                        .await
                 }
                 MaximaLibRequest::GetGameDetailsRequest(slug) => {
                     let channel = backend_responder.clone();
                     let maxima = maxima_arc.clone();
                     let context = ctx.clone();
-                    async move { game_details_request(maxima, slug.clone(), channel, &context).await }.await.expect("TODO: FIX");
+                    async move { game_details_request(maxima, slug.clone(), channel, &context).await }.await
                 }
                 MaximaLibRequest::LocateGameRequest(path) => {
                     #[cfg(unix)]
@@ -443,7 +447,7 @@ impl BridgeThread {
                     }
                     let path = PathBuf::from(path);
                     let manifest = manifest::read(path.join(MANIFEST_RELATIVE_PATH)).await;
-                    if let Result::Ok(manifest) = manifest {
+                    if let Ok(manifest) = manifest {
                         let guh = manifest.run_touchup(&path).await;
                         if let Err(err) = guh {
                             let _ = backend_responder.send(MaximaLibResponse::LocateGameResponse(
@@ -479,6 +483,7 @@ impl BridgeThread {
                     }
                     info!("finished locating");
                     ctx.request_repaint();
+                    Ok(())
                 }
                 MaximaLibRequest::InstallGameRequest(offer, path) => {
                     let mut maxima = maxima_arc.lock().await;
@@ -495,13 +500,17 @@ impl BridgeThread {
                         .build_id(build.build_id().to_owned())
                         .path(path.to_owned())
                         .build()?;
-                    maxima.content_manager().add_install(game).await?;
+                    Ok(maxima.content_manager().add_install(game).await?)
                 }
                 MaximaLibRequest::StartGameRequest(info, settings) => {
-                    start_game_request(maxima_arc.clone(), info, settings).await;
+                    Ok(start_game_request(maxima_arc.clone(), info, settings).await?)
                 }
                 MaximaLibRequest::ShutdownRequest => break 'outer Ok(()), //TODO: kill the bridge thread
+            };
+            if let Err(err) = action {
+                let _ = backend_responder.send(MaximaLibResponse::NonFatalError(Box::from(err)));
             }
+
             puffin::GlobalProfiler::lock().new_frame();
         }
     }
