@@ -104,6 +104,6 @@ pub fn check_desktop_icon() -> Result<(), DesktopError> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn check_desktop_icon() -> Result<()> {
+pub fn check_desktop_icon() -> Result<(), DesktopError> {
     Ok(())
 }
