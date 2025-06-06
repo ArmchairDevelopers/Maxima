@@ -27,6 +27,7 @@ use maxima::{
         LockedMaxima, Maxima, MaximaCreationError, MaximaOptionsBuilder, MaximaOptionsBuilderError,
     },
     lsx::service::LSXServerError,
+    rtm::RtmError,
     util::{
         native::NativeError,
         registry::{check_registry_validity, set_up_registry, RegistryError},
@@ -137,6 +138,8 @@ pub enum BackendError {
     QueuedGameBuilder(#[from] QueuedGameBuilderError),
     #[error(transparent)]
     RegistryError(#[from] RegistryError),
+    #[error(transparent)]
+    Rtm(#[from] RtmError),
     #[error(transparent)]
     SendResponse(#[from] SendError<MaximaLibResponse>),
     #[error(transparent)]
