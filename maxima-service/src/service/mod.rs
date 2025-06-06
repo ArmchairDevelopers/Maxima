@@ -1,7 +1,6 @@
 use std::fs::File;
 
 use actix_web::{get, post, web, HttpResponse, Responder};
-use anyhow::Result;
 use dll_syringe::process::OwnedProcess;
 use dll_syringe::Syringe;
 use log::info;
@@ -26,7 +25,7 @@ use crate::service::hash::get_sha256_hash_of_pid;
 use maxima::core::background_service::{ServiceLibraryInjectionRequest, BACKGROUND_SERVICE_PORT};
 use maxima::util::native::SafeParent;
 
-mod error;
+pub(crate) mod error;
 mod hash;
 
 define_windows_service!(ffi_service_main, service_main);
