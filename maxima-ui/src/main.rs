@@ -21,16 +21,15 @@ use views::{
     },
     game_view::{games_view, GameViewBar, GameViewBarGenre, GameViewBarPlatform},
     settings_view::settings_view,
-    undefinied_view::{coming_soon_view, undefined_view},
+    undefined_view::{coming_soon_view, undefined_view},
 };
 
 use eframe::egui_glow;
 use egui_extras::{Size, StripBuilder};
 use egui_glow::glow;
 
-use bridge_thread::{BridgeThread, InteractThreadLocateGameResponse};
-
 use app_bg_renderer::AppBgRenderer;
+use bridge_thread::{BackendError, BridgeThread, InteractThreadLocateGameResponse};
 use game_view_bg_renderer::GameViewBgRenderer;
 use renderers::{app_bg_renderer, game_view_bg_renderer};
 use translation_manager::{positional_replace, TranslationManager};
@@ -149,13 +148,7 @@ enum PageType {
 enum PopupModal {
     GameSettings(String),
     GameInstall(String),
-}
-
-#[derive(Debug, PartialEq)]
-enum InProgressLoginType {
-    Oauth,
-    /// Broken
-    UsernamePass,
+    GameLaunchOOD(String),
 }
 
 /// Which tab is selected in the game list info panel
@@ -211,6 +204,13 @@ impl GameSettings {
 }
 
 #[derive(Clone)]
+pub struct GameVersionInfo {
+    installed: String,
+    latest: String,
+    mandatory: bool,
+}
+
+#[derive(Clone)]
 pub struct GameInfo {
     /// Origin slug of the game
     slug: String,
@@ -220,6 +220,7 @@ pub struct GameInfo {
     name: String,
     /// Game info
     details: GameDetailsWrapper,
+    version: GameVersionInfo,
     dlc: Vec<OwnedOffer>,
     installed: bool,
     has_cloud_saves: bool,
@@ -290,8 +291,10 @@ pub struct MaximaEguiApp {
     /// Translations
     locale: TranslationManager,
     /// If a core thread has crashed and made the UI unstable
-    critical_bg_thread_crashed: bool,
-    /// pepega
+    critical_error: Option<BackendError>,
+    /// If a backend function has failed that the user should be aware of, but UI is still functional
+    nonfatal_errors: Vec<BackendError>,
+    /// Backend
     backend: BridgeThread,
     /// what the backend doin?
     backend_state: BackendStallState,
@@ -331,6 +334,7 @@ impl FrontendPerformanceSettings {
 pub struct FrontendSettings {
     default_install_folder: String,
     language: FrontendLanguage,
+    ignore_ood_games: bool,
     game_settings: HashMap<String, GameSettings>,
     performance_settings: FrontendPerformanceSettings,
 }
@@ -340,6 +344,7 @@ impl FrontendSettings {
         Self {
             default_install_folder: String::new(),
             language: FrontendLanguage::SystemDefault,
+            ignore_ood_games: false,
             game_settings: HashMap::new(),
             performance_settings: FrontendPerformanceSettings::new(),
         }
@@ -471,7 +476,8 @@ impl MaximaEguiApp {
             app_bg_renderer: AppBgRenderer::new(cc),
             img_cache,
             locale: TranslationManager::new(&settings.language),
-            critical_bg_thread_crashed: false,
+            critical_error: None,
+            nonfatal_errors: Vec::new(),
             backend: BridgeThread::new(&cc.egui_ctx, remote_provider_channel), //please don't fucking break
             backend_state: BackendStallState::Starting,
             playing_game: None,
@@ -510,7 +516,7 @@ fn custom_window_frame(
     enabled: bool, // disables the entire app, used for if the bg thread crashes
     crash_text: String,
     ctx: &egui::Context,
-    frame: &mut eframe::Frame,
+    _: &mut eframe::Frame,
     _title: &str,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
@@ -608,6 +614,7 @@ macro_rules! set_app_modal {
                 PopupModal::GameInstall(_) => {
                     $arg1.installer_state = InstallModalState::new(&$arg1.settings);
                 }
+                PopupModal::GameLaunchOOD(_) => {}
             }
             $arg1.modal = $arg2;
         } else {
@@ -809,8 +816,14 @@ impl MaximaEguiApp {
 
                                         ui.separator();
                                     }
+                                    ui.allocate_space(ui.available_size_before_wrap() - vec2(0.0, ui.spacing().interact_size.y));
 
-                                    ui.add_enabled(false, egui::Button::new(format!("  {}  ", &self.locale.localization.modals.game_settings.uninstall.to_ascii_uppercase())));
+                                    ui.horizontal(|ui| {
+                                        ui.label(positional_replace!(self.locale.localization.modals.game_settings.version, "version", &game.version.installed));
+                                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.add_enabled(false, egui::Button::new(format!("  {}  ", &self.locale.localization.modals.game_settings.uninstall.to_ascii_uppercase())));
+                                        });
+                                    });
                                 } else {
                                     ui.label(&self.locale.localization.modals.game_settings.not_installed);
                                 }
@@ -878,7 +891,7 @@ impl MaximaEguiApp {
                                         ui.add_enabled_ui(PathBuf::from(&self.installer_state.locate_path).exists(), |ui| {
 
                                             if ui.add_sized(button_size, egui::Button::new(&self.locale.localization.modals.game_install.locate_action.to_ascii_uppercase())).clicked() {
-                                                self.backend.backend_commander.send(bridge_thread::MaximaLibRequest::LocateGameRequest(slug.clone(), self.installer_state.locate_path.clone())).unwrap();
+                                                self.backend.backend_commander.send(bridge_thread::MaximaLibRequest::LocateGameRequest(self.installer_state.locate_path.clone())).unwrap();
                                                 self.installer_state.locating = true;
                                             }
                                         });
@@ -921,6 +934,49 @@ impl MaximaEguiApp {
                                 });
 
                                 if self.installer_state.should_close { clear = true; }
+                            }
+                            PopupModal::GameLaunchOOD(slug) => 'outer: {
+                                let game = if let Some(game) = self.games.get_mut(slug) { game } else { break 'outer; };
+                                ui.horizontal(|header| {
+                                    header.heading(&self.locale.localization.modals.game_launch_out_of_date.header);
+                                    header.with_layout(Layout::right_to_left(egui::Align::Center), |close_button| {
+                                        close_button.add_enabled_ui(!self.installer_state.locating, |close_button| {
+                                            if close_button.add_sized(vec2(80.0, 30.0), egui::Button::new(&self.locale.localization.modals.close.to_ascii_uppercase())).clicked() {
+                                                clear = true
+                                            }
+                                        });
+                                    });
+                                });
+
+                                ui.separator();
+
+                                ui.label(positional_replace!(&self.locale.localization.modals.game_launch_out_of_date.warning, "gamename", &game.name));
+                                if game.version.mandatory {
+                                    egui::Label::new(egui::RichText::new(positional_replace!(&self.locale.localization.modals.game_launch_out_of_date.really_warning, "gamename", &game.name)).color(Color32::RED)).ui(ui);
+                                }
+
+                                ui.label(positional_replace!(&self.locale.localization.modals.game_launch_out_of_date.comparison, "local", &game.version.installed, "online", &game.version.latest));
+
+                                ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
+                                    if ui.add_sized([ui.available_size_before_wrap().x, ui.spacing().interact_size.y], egui::Button::new(&self.locale.localization.modals.game_launch_out_of_date.launch)).clicked() {
+                                        self.playing_game = Some(game.slug.clone());
+                                        let settings = self.settings.game_settings.get(&game.slug);
+                                        let settings = if let Some(settings) = settings {
+                                            Some(settings.to_owned())
+                                        } else {
+                                            None
+                                        };
+                                        let _ = self.backend.backend_commander.send(
+                                            crate::bridge_thread::MaximaLibRequest::StartGameRequest(
+                                                game.clone(),
+                                                settings,
+                                            ),
+                                        );
+                                        clear = true
+                                    }
+                                    ui.separator();
+                                    ui.checkbox(&mut self.settings.ignore_ood_games, &self.locale.localization.modals.game_launch_out_of_date.ok_i_get_it);
+                                });
                             }
                         }
                         ui.allocate_space(ui.available_size_before_wrap());
@@ -973,7 +1029,7 @@ impl eframe::App for MaximaEguiApp {
         event_processor::frontend_processor(self, ctx);
 
         custom_window_frame(
-            !self.critical_bg_thread_crashed,
+            self.critical_error.is_none(),
             self.locale.localization.errors.critical_thread_crashed.clone(),
             ctx,
             frame,

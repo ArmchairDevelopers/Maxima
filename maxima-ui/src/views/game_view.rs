@@ -3,13 +3,11 @@ use crate::{
     widgets::enum_dropdown::enum_dropdown, GameDetails, GameDetailsWrapper, GameInfo,
     InstallModalState, MaximaEguiApp, PageType, PopupModal,
 };
-use eframe::glow::OBJECT_TYPE;
 use egui::{
     pos2, vec2, Color32, Margin, Mesh, Pos2, Rect, RichText, Rounding, ScrollArea, Shape, Stroke,
     Ui, Widget,
 };
 use fuzzy_matcher::{skim::SkimMatcherV2, FuzzyMatcher};
-use log::debug;
 
 use strum_macros::EnumIter;
 
@@ -86,19 +84,25 @@ fn game_view_action_buttons(app: &mut MaximaEguiApp, game: &GameInfo, ui: &mut U
                 if game.installed {
                     let play_str = format!("  {}  ", &localization.play.to_uppercase());
                     if game_view_action_button(play_str, buttons) {
-                        app.playing_game = Some(game.slug.clone());
-                        let settings = app.settings.game_settings.get(&game.slug);
-                        let settings = if let Some(settings) = settings {
-                            Some(settings.to_owned())
+                        if !app.settings.ignore_ood_games
+                            && &game.version.installed != &game.version.latest
+                        {
+                            set_app_modal!(app, Some(PopupModal::GameLaunchOOD(game.slug.clone())));
                         } else {
-                            None
-                        };
-                        let _ = app.backend.backend_commander.send(
-                            crate::bridge_thread::MaximaLibRequest::StartGameRequest(
-                                game.clone(),
-                                settings,
-                            ),
-                        );
+                            app.playing_game = Some(game.slug.clone());
+                            let settings = app.settings.game_settings.get(&game.slug);
+                            let settings = if let Some(settings) = settings {
+                                Some(settings.to_owned())
+                            } else {
+                                None
+                            };
+                            let _ = app.backend.backend_commander.send(
+                                crate::bridge_thread::MaximaLibRequest::StartGameRequest(
+                                    game.clone(),
+                                    settings,
+                                ),
+                            );
+                        }
                     }
                 } else if app.install_queue.contains_key(&game.offer)
                     || app.installing_now.as_ref().is_some_and(|q| q.offer.eq(&game.offer))
@@ -129,11 +133,11 @@ fn game_view_system_requirements(
     ui: &mut Ui,
 ) {
     let req_width = ((ui.available_size_before_wrap().x) - 5.0) / 2.0;
-    ui.horizontal(|sysreq| {
+    ui.horizontal(|sys_req| {
         puffin::profile_scope!("system requirements");
         if let Some(details) = game_details {
             if let Some(min_requirements) = &details.system_requirements_min {
-                sysreq.vertical(|min| {
+                sys_req.vertical(|min| {
                     puffin::profile_scope!("minimum");
                     min.set_min_width(req_width);
                     min.set_max_width(req_width);
@@ -143,7 +147,7 @@ fn game_view_system_requirements(
             }
 
             if let Some(rec_requirements) = &details.system_requirements_rec {
-                sysreq.vertical(|rec| {
+                sys_req.vertical(|rec| {
                     puffin::profile_scope!("recommended");
                     rec.set_min_width(req_width);
                     rec.set_max_width(req_width);
@@ -152,7 +156,7 @@ fn game_view_system_requirements(
                 });
             }
         } else {
-            sysreq.vertical(|min| {
+            sys_req.vertical(|min| {
                 puffin::profile_scope!("minimum skeleton");
                 min.set_min_width(req_width);
                 min.set_max_width(req_width);
@@ -166,7 +170,7 @@ fn game_view_system_requirements(
                 skeleton_text_block1(min, 28.0, 188.0, 13.0);
                 skeleton_text_block1(min, 22.0, 62.0, 13.0);
             });
-            sysreq.vertical(|rec| {
+            sys_req.vertical(|rec| {
                 puffin::profile_scope!("recommended skeleton");
                 rec.set_min_width(req_width);
                 rec.set_max_width(req_width);
@@ -620,6 +624,13 @@ fn show_game_list_buttons(app: &mut MaximaEguiApp, ui: &mut Ui) {
                                 "{} - {}",
                                 &game.name,
                                 &app.locale.localization.games_view.toolbar.running_suffix
+                            )
+                        } else if game.installed && &game.version.installed != &game.version.latest
+                        {
+                            &format!(
+                                "{} - {}",
+                                &game.name,
+                                &app.locale.localization.games_view.toolbar.out_of_date_suffix
                             )
                         } else {
                             &game.name

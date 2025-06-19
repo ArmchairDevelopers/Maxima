@@ -1,32 +1,40 @@
-use anyhow::Result;
 use log::{debug, info};
 
+use crate::core::service_layer::{
+    ServiceFriends, ServiceGetMyFriendsRequestBuilder, ServiceLayerError,
+    SERVICE_REQUEST_GETMYFRIENDS,
+};
 use crate::{
     lsx::{
         connection::LockedConnectionState,
+        request::LSXRequestError,
         types::{
-            LSXErrorSuccess, LSXFriend, LSXFriendState, LSXGetPresence, LSXGetPresenceResponse,
-            LSXGetProfile, LSXGetProfileResponse, LSXImage, LSXPresence, LSXQueryFriends,
-            LSXQueryFriendsResponse, LSXQueryImage, LSXQueryImageResponse, LSXQueryPresence,
-            LSXQueryPresenceResponse, LSXResponseType, LSXSetPresence,
+            LSXBlockedUser, LSXErrorSuccess, LSXFriend, LSXFriendState, LSXGetBlockList,
+            LSXGetBlockListResponse, LSXGetPresence, LSXGetPresenceResponse, LSXGetProfile,
+            LSXGetProfileResponse, LSXImage, LSXPresence, LSXQueryFriends, LSXQueryFriendsResponse,
+            LSXQueryImage, LSXQueryImageResponse, LSXQueryPresence, LSXQueryPresenceResponse,
+            LSXResponseType, LSXSetPresence,
         },
     },
     make_lsx_handler_response,
     rtm::client::{BasicPresence, RichPresenceBuilder},
-    util::native::platform_path,
+    util::native::{platform_path, NativeError, SafeStr},
 };
 
 pub async fn handle_profile_request(
     state: LockedConnectionState,
     _: LSXGetProfile,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let arc = state.write().await.maxima_arc();
     let maxima = arc.lock().await;
 
     let user = maxima.local_user().await?;
     let path = platform_path(maxima.avatar_image(&user.id(), 208, 208).await?);
 
-    let player = user.player().as_ref().unwrap();
+    let player = user
+        .player()
+        .as_ref()
+        .ok_or(ServiceLayerError::MissingField)?;
     let name = player.unique_name();
     debug!("Got profile for {} {:?}", &name, path);
 
@@ -38,7 +46,7 @@ pub async fn handle_profile_request(
        attr_Country: "US".to_string(),
        attr_UserId: user.id().parse::<u64>()?,
        attr_GeoCountry: "US".to_string(),
-       attr_AvatarId: path.to_str().unwrap().to_string(),
+       attr_AvatarId: path.safe_str()?.to_string(),
        attr_IsSubscriber: false,
        attr_IsSteamSubscriber: false,
        attr_PersonaId: player.psd().parse::<u64>()?,
@@ -50,7 +58,7 @@ pub async fn handle_profile_request(
 pub async fn handle_presence_request(
     _: LockedConnectionState,
     _: LSXGetPresence,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     make_lsx_handler_response!(Response, GetPresenceResponse, {
        attr_UserId: 1005663144213,
        attr_Presence: LSXPresence::Ingame,
@@ -68,14 +76,14 @@ pub async fn handle_presence_request(
 pub async fn handle_set_presence_request(
     state: LockedConnectionState,
     request: LSXSetPresence,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     info!(
         "Setting Presence to {:?}: {}",
         request.attr_Presence,
         request
             .attr_RichPresence
             .to_owned()
-            .or(Some("Unknown".to_string()))
+            .or(Some(String::new()))
             .unwrap()
     );
 
@@ -108,7 +116,7 @@ pub async fn handle_set_presence_request(
 pub async fn handle_query_presence_request(
     state: LockedConnectionState,
     request: LSXQueryPresence,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let mut friends = Vec::new();
 
     let mut state = state.write().await;
@@ -116,12 +124,10 @@ pub async fn handle_query_presence_request(
     let presence_store = maxima.rtm().presence_store().lock().await;
 
     for user in request.Users {
-        let presence = presence_store.get(&user.to_string());
-        if presence.is_none() {
-            continue;
-        }
-
-        let presence = presence.unwrap();
+        let presence = match presence_store.get(&user.to_string()) {
+            Some(p) => p,
+            None => continue,
+        };
 
         let game = if let Some(game) = presence.game() {
             game.to_owned()
@@ -152,7 +158,7 @@ pub async fn handle_query_presence_request(
 pub async fn handle_query_friends_request(
     state: LockedConnectionState,
     _: LSXQueryFriends,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let mut state = state.write().await;
     let mut maxima = state.maxima().await;
 
@@ -161,18 +167,18 @@ pub async fn handle_query_friends_request(
 
     let mut lsx_friends = Vec::new();
     for ele in friends {
-        let mut presence = presence_store.get(ele.id());
-        if presence.is_none() {
-            presence = Some(
-                RichPresenceBuilder::default()
-                    .basic(BasicPresence::Offline)
-                    .status(String::new())
-                    .game(None)
-                    .build()?,
-            );
+        if ele.relationship() != "FRIEND" {
+            continue;
         }
 
-        let presence = presence.unwrap();
+        let mut presence = presence_store.get(ele.id()).unwrap_or_else(|| {
+            RichPresenceBuilder::default()
+                .basic(BasicPresence::Offline)
+                .status(String::new())
+                .game(None)
+                .build()
+                .unwrap()
+        });
 
         let mut lsx_presence = match presence.basic() {
             BasicPresence::Unknown => LSXPresence::Unknown,
@@ -201,21 +207,57 @@ pub async fn handle_query_friends_request(
             attr_Title: "".to_string(),
             attr_UserId: ele.id().parse()?,
             attr_PersonaId: ele.pd().parse()?,
-            attr_AvatarId: "".to_string(),
+            attr_AvatarId: format!("user:{}", ele.id()).to_string(),
             attr_Group: "".to_string(),
             attr_GroupId: "".to_string(),
             attr_Presence: lsx_presence,
-            attr_State: LSXFriendState::None,
+            attr_State: LSXFriendState::Mutual,
         });
     }
 
     make_lsx_handler_response!(Response, QueryFriendsResponse, { friend: lsx_friends })
 }
 
+pub async fn handle_get_block_list_request(
+    state: LockedConnectionState,
+    _: LSXGetBlockList,
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
+    let mut list: Vec<LSXBlockedUser> = Vec::new();
+
+    let mut maxima = state.write().await;
+    let maxima = maxima.maxima().await;
+    let friends: ServiceFriends = maxima
+        .service_layer()
+        .request(
+            SERVICE_REQUEST_GETMYFRIENDS,
+            ServiceGetMyFriendsRequestBuilder::default()
+                .limit(100)
+                .offset(0)
+                .is_mutual_friends_enabled(false)
+                .build()
+                .unwrap(),
+        )
+        .await?;
+
+    for blocked in friends.blocked_players().items() {
+        list.push(LSXBlockedUser {
+            attr_UserId: blocked.pd().to_string(),
+            attr_EAID: "".to_string(),
+            attr_PersonaId: if let Some(player) = blocked.player_v2() {
+                player.psd().to_string()
+            } else {
+                String::new()
+            },
+        });
+    }
+
+    make_lsx_handler_response!(Response, GetBlockListResponse, { attr_Return: "Success".to_string(), User: list})
+}
+
 pub async fn handle_query_image_request(
     state: LockedConnectionState,
     request: LSXQueryImage,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let parts = request.attr_ImageId.split(":").collect::<Vec<_>>();
 
     let arc = state.write().await.maxima_arc();
@@ -232,7 +274,7 @@ pub async fn handle_query_image_request(
         attr_ImageId: request.attr_ImageId,
         attr_Width: request.attr_Width,
         attr_Height: request.attr_Height,
-        attr_ResourcePath: path.to_str().unwrap().to_string(),
+        attr_ResourcePath: path.safe_str()?.to_string(),
     });
 
     make_lsx_handler_response!(Response, QueryImageResponse, { attr_Result: 1, image: images, })

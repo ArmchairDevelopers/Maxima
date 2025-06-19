@@ -1,5 +1,3 @@
-use anyhow::Result;
-
 use crate::{
     core::service_layer::{
         ServiceEntitlement, ServiceSdkEntitlementsRequestBuilder, ServiceSdkEntitlementsResult,
@@ -7,6 +5,7 @@ use crate::{
     },
     lsx::{
         connection::LockedConnectionState,
+        request::LSXRequestError,
         types::{
             LSXEntitlement, LSXQueryEntitlements, LSXQueryEntitlementsResponse, LSXResponseType,
         },
@@ -17,7 +16,7 @@ use crate::{
 pub async fn handle_query_entitlements_request(
     state: LockedConnectionState,
     request: LSXQueryEntitlements,
-) -> Result<Option<LSXResponseType>> {
+) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let maxima = state.write().await.maxima_arc();
     let maxima = maxima.lock().await;
     let service_layer = maxima.service_layer();
@@ -34,7 +33,7 @@ pub async fn handle_query_entitlements_request(
                 .include_child_groups(false)
                 .entitlement_tag("".to_string())
                 .group_names([request.attr_Group.clone()].to_vec())
-                .build()?,
+                .build().unwrap(),
         )
         .await?;
 

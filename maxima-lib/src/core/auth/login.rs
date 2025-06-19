@@ -1,10 +1,9 @@
-use anyhow::{bail, Result};
 use lazy_static::lazy_static;
 use regex::Regex;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
 
-use crate::core::clients::JUNO_PC_CLIENT_ID;
+use crate::core::{auth::storage::AuthError, clients::JUNO_PC_CLIENT_ID};
 
 use super::context::AuthContext;
 
@@ -13,7 +12,7 @@ lazy_static! {
         Regex::new(r"^([A-Za-z]+) +(.*) +(HTTP/[0-9][.][0-9])").unwrap();
 }
 
-pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result<()> {
+pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result<(), AuthError> {
     open::that(context.nucleus_auth_url(JUNO_PC_CLIENT_ID, "code")?)?;
     let listener = TcpListener::bind("127.0.0.1:31033").await?;
 
@@ -26,18 +25,18 @@ pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result
         let mut line = String::new();
         reader.read_line(&mut line).await?;
 
-        let captures = HTTP_PATTERN.captures(&line);
-        if captures.is_none() {
-            continue;
-        }
+        let captures = match HTTP_PATTERN.captures(&line) {
+            Some(cap) => cap,
+            None => continue,
+        };
 
-        let path_and_query = captures.unwrap().get(2).unwrap().as_str();
+        let path_and_query = captures.get(2).ok_or(AuthError::Query)?.as_str();
         if path_and_query.starts_with("/auth") {
             let query = path_and_query
                 .split_once("?")
                 .map(|(_, qs)| qs.trim())
                 .map(querystring::querify)
-                .unwrap();
+                .ok_or(AuthError::Query)?;
 
             for query in query {
                 if query.0 == "code" {
@@ -46,13 +45,13 @@ pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result
                 }
             }
 
-            bail!("Failed to find auth code");
+            return Err(AuthError::NoAuthCode.into());
         }
     }
 }
 
 // Use the OOA API to retrieve an access token without a captcha
 #[deprecated(note = "This method of login was patched and this function will be removed soon")]
-pub async fn manual_login(_persona: &str, _password: &str) -> Result<String> {
+pub async fn manual_login(_persona: &str, _password: &str) -> Result<String, AuthError> {
     unimplemented!();
 }
