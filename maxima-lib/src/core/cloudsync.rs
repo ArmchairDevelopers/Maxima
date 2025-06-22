@@ -149,7 +149,12 @@ fn unsubstitute_paths<P: AsRef<Path>>(path: P) -> Result<String, NativeError> {
     }
 }
 
-async fn calc_file_md5(file: File) -> Result<String, CloudSyncError> {
+enum HashMode {
+    Hex,
+    Base62,
+}
+
+async fn calc_file_md5(file: File, mode: HashMode) -> Result<String, CloudSyncError> {
     let len = file.metadata().await?.len();
 
     let buf_len = len.min(1_000_000) as usize;
@@ -169,7 +174,19 @@ async fn calc_file_md5(file: File) -> Result<String, CloudSyncError> {
     }
 
     let digest = context.compute();
-    Ok(format!("{:x}", digest))
+
+    match mode {
+        HashMode::Hex => Ok(format!("{:x}", digest)),
+        HashMode::Base62 => {
+            let mut b = format!("{}", u128::from_le_bytes(digest.0));
+
+            while b.len() < 24 {
+                b = format!("{}=", b)
+            }
+
+            Ok(b)
+        }
+    }
 }
 
 #[derive(Getters)]
@@ -262,7 +279,7 @@ impl<'a> CloudSyncLock<'a> {
             let file = OpenOptions::new().read(true).open(path.clone()).await;
 
             let md5 = if let Ok(file) = file {
-                let md5 = calc_file_md5(file).await?;
+                let md5 = calc_file_md5(file, HashMode::Hex).await?;
                 if let Some(_) = self.manifest.file_by_md5(&md5) {
                     debug!("Skipping CloudSync read {}", &path.display());
                     continue;
@@ -301,7 +318,7 @@ impl<'a> CloudSyncLock<'a> {
             .await?;
 
         let text = res.text().await?;
-        let authorizations: CloudSyncAuthorizedRequests = quick_xml::de::from_str(&text)?;
+        let authorizations: CloudSyncAuthorizationResponses = quick_xml::de::from_str(&text)?;
 
         for i in 0..authorizations.request.len() {
             let auth_req = &authorizations.request[i];
@@ -347,15 +364,23 @@ impl<'a> CloudSyncLock<'a> {
         let mut auth_reqs = CloudSyncRequests::default();
 
         enum WriteData {
-            File(String, File, String), // Name, File, B64 MD5
-            Text(String, String),       // Name, Text
+            File {
+                name: String,
+                file: File,
+                hex: String,
+                base62: String,
+            },
+            Text {
+                name: String,
+                text: String,
+            },
         }
 
         impl WriteData {
             pub async fn file_key(&self) -> Result<String, CloudSyncError> {
                 Ok(match self {
-                    WriteData::File(_name, file, hash) => {
-                        format!("{}-{}", file.metadata().await?.len(), hash)
+                    WriteData::File { file, hex, .. } => {
+                        format!("{}-{}", file.metadata().await?.len(), hex)
                     }
                     _ => String::new(),
                 })
@@ -377,7 +402,8 @@ impl<'a> CloudSyncLock<'a> {
         for path in &self.allowed_files {
             let file = OpenOptions::new().read(true).open(path.clone()).await?;
 
-            let md5 = calc_file_md5(file.try_clone().await?).await?;
+            let md5 = calc_file_md5(file.try_clone().await?, HashMode::Hex).await?;
+            let base62 = calc_file_md5(file.try_clone().await?, HashMode::Base62).await?;
             if let Some(file) = self.manifest.file_by_md5(&md5) {
                 debug!("Skipping CloudSync write {}", &path.display());
                 skipped.push(file);
@@ -385,14 +411,21 @@ impl<'a> CloudSyncLock<'a> {
             }
 
             let name = unsubstitute_paths(&path)?;
-            let write_data = WriteData::File(name, file, md5.clone());
+            let write_data = WriteData::File {
+                name,
+                file,
+                hex: md5,
+                base62: base62.clone(),
+            };
+
+            // TODO(headassbtw): DELETE if already present
 
             auth_reqs.request.push(CloudSyncRequest {
                 attr_id: i.to_string(),
                 verb: "PUT".to_owned(),
                 resource: write_data.file_key().await?,
-                content_type: Some("binary/octet-stream".to_owned()),
-                md5: Some(md5),
+                content_type: None,
+                md5: Some(base62),
             });
 
             data.insert(i, write_data);
@@ -414,11 +447,14 @@ impl<'a> CloudSyncLock<'a> {
             }
 
             for (_, write_data) in &data {
-                if let WriteData::File(name, file, hash) = write_data {
+                if let WriteData::File {
+                    name, file, base62, ..
+                } = write_data
+                {
                     let file = CloudSyncFile {
                         attr_href: write_data.file_key().await?,
                         attr_size: file.metadata().await?.len().to_string(),
-                        attr_md5: Some(hash.to_owned()),
+                        attr_md5: Some(base62.to_owned()),
                         local_name: name.to_owned(),
                     };
 
@@ -428,7 +464,13 @@ impl<'a> CloudSyncLock<'a> {
 
             let manifest =
                 quick_xml::se::to_string(&manifest)?.replace("CloudSyncManifest", "manifest");
-            data.insert(0, WriteData::Text("manifest.xml".to_owned(), manifest));
+            data.insert(
+                0,
+                WriteData::Text {
+                    name: "manifest.xml".to_owned(),
+                    text: manifest,
+                },
+            );
         }
 
         let (token, user_id) = acquire_auth(self.auth).await?;
@@ -445,28 +487,28 @@ impl<'a> CloudSyncLock<'a> {
             .await?;
 
         let text = res.error_for_status()?.text().await?;
-        let authorizations: CloudSyncAuthorizedRequests = quick_xml::de::from_str(&text)?;
+        let authorizations: CloudSyncAuthorizationResponses = quick_xml::de::from_str(&text)?;
 
         for i in 0..authorizations.request.len() {
             let auth_req = &authorizations.request[i];
             let mut req = self.client.put(&auth_req.url);
-            for header in &auth_req.headers.header {
+            for header in &auth_req.headers.header.clone().unwrap_or(Vec::new()) {
                 req = req.header(&header.attr_key, &header.attr_value);
             }
 
-            let (name, length) = match &data[&i] {
-                WriteData::File(name, file, _hash) => {
+            let length = match &data[&i] {
+                WriteData::File { file, .. } => {
                     let mut buffer = vec![0; file.metadata().await?.len() as usize];
                     file.try_clone().await?.read_to_end(&mut buffer).await?;
 
                     let len = buffer.len();
                     req = req.body(buffer);
 
-                    (name.to_owned(), len as u64)
+                    len as u64
                 }
-                WriteData::Text(name, text) => {
+                WriteData::Text {text, .. } => {
                     req = req.body(text.to_owned());
-                    (name.to_owned(), text.len() as u64)
+                    text.len() as u64
                 }
             };
 
@@ -751,12 +793,12 @@ cloudsync_type!(
     HeaderWrapper;
     attr {},
     data {
-        header: Vec<CloudSyncHeader>,
+        header: Option<Vec<CloudSyncHeader>>,
     }
 );
 
 cloudsync_type!(
-    AuthorizedRequest;
+    AuthorizationResponse;
     attr {
         id: String,
     },
@@ -767,10 +809,10 @@ cloudsync_type!(
 );
 
 cloudsync_type!(
-    AuthorizedRequests;
+    AuthorizationResponses;
     attr {},
     data {
-        request: Vec<CloudSyncAuthorizedRequest>,
+        request: Vec<CloudSyncAuthorizationResponse>,
     }
 );
 
