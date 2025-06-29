@@ -1,5 +1,4 @@
 use thiserror::Error;
-use crate::util::dll_injector::InjectionError;
 
 #[derive(Error, Debug)]
 pub enum BackgroundServiceClientError {
@@ -13,8 +12,9 @@ pub enum BackgroundServiceClientError {
     Reqwest(#[from] reqwest::Error),
     #[error(transparent)]
     Registry(#[from] crate::util::registry::RegistryError),
+    #[cfg(windows)]
     #[error(transparent)]
-    Injection(#[from] InjectionError),
+    Injection(#[from] crate::util::dll_injector::InjectionError),
 
     #[error("request failed: `{0}`")]
     Request(String),
