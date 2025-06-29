@@ -4,7 +4,6 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum ServerError {
-    #[cfg(target_os = "windows")]
     #[error(transparent)]
     Injection(#[from] maxima::util::dll_injector::InjectionError),
     #[error(transparent)]
