@@ -1,12 +1,10 @@
 use thiserror::Error;
+use crate::util::dll_injector::InjectionError;
 
 #[derive(Error, Debug)]
 pub enum BackgroundServiceClientError {
     #[error(transparent)]
     Native(#[from] crate::util::native::NativeError),
-    #[cfg(windows)]
-    #[error(transparent)]
-    Inject(#[from] dll_syringe::error::InjectError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -15,6 +13,8 @@ pub enum BackgroundServiceClientError {
     Reqwest(#[from] reqwest::Error),
     #[error(transparent)]
     Registry(#[from] crate::util::registry::RegistryError),
+    #[error(transparent)]
+    Injection(#[from] InjectionError),
 
     #[error("request failed: `{0}`")]
     Request(String),
