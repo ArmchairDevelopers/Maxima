@@ -2,14 +2,11 @@ use actix_web::{error, http::header::ContentType, HttpResponse};
 use reqwest::StatusCode;
 use thiserror::Error;
 
-#[cfg(target_os = "windows")]
-use maxima::util::dll_injector::InjectionError;
-
 #[derive(Error, Debug)]
 pub enum ServerError {
     #[cfg(target_os = "windows")]
     #[error(transparent)]
-    Injection(#[from] InjectionError),
+    Injection(#[from] maxima::util::dll_injector::InjectionError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
