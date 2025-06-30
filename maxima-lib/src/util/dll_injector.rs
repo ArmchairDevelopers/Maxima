@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::mem;
 use std::ptr;
 use thiserror::Error;
-use winapi::shared::minwindef::{LPVOID};
+use winapi::shared::minwindef::LPVOID;
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::handleapi::CloseHandle;
 use winapi::um::libloaderapi::{GetModuleHandleA, GetProcAddress};
