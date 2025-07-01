@@ -51,8 +51,8 @@ impl DllInjector {
             }
 
             let _process_guard = ProcessHandleGuard(process_handle);
-            let dll_path_cstring = CString::new(dll_path)
-                .map_err(|_| InjectionError::InvalidPath)?;
+            let dll_path_cstring =
+                CString::new(dll_path).map_err(|_| InjectionError::InvalidPath)?;
             let dll_path_bytes = dll_path_cstring.as_bytes_with_nul();
             let dll_path_size = dll_path_bytes.len();
 
@@ -93,10 +93,7 @@ impl DllInjector {
             }
 
             let load_library_cstring = CString::new("LoadLibraryA").unwrap();
-            let load_library_addr = GetProcAddress(
-                kernel32_handle,
-                load_library_cstring.as_ptr(),
-            );
+            let load_library_addr = GetProcAddress(kernel32_handle, load_library_cstring.as_ptr());
 
             if load_library_addr.is_null() {
                 return Err(InjectionError::GetProcAddressFailed(GetLastError()));

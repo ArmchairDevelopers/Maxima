@@ -21,8 +21,8 @@ use windows_service::{
 use crate::service::error::ServerError;
 use crate::service::hash::get_sha256_hash_of_pid;
 use maxima::core::background_service::{ServiceLibraryInjectionRequest, BACKGROUND_SERVICE_PORT};
-use maxima::util::native::SafeParent;
 use maxima::util::dll_injector::{DllInjector, InjectionError};
+use maxima::util::native::SafeParent;
 
 pub(crate) mod error;
 mod hash;
