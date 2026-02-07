@@ -1,6 +1,8 @@
 name: Maxima Build
 
-on: [push]
+on:
+  workflow_dispatch:
+  push:
     
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -87,6 +89,13 @@ jobs:
         chmod +x target/x86_64-unknown-linux-musl/release/maxima-cli
         chmod +x target/x86_64-unknown-linux-musl/release/maxima-tui
         chmod +x target/x86_64-unknown-linux-musl/release/maxima
+
+    - name: AppImage
+      if: runner.os == 'Linux'
+      run: |
+        ls -l target/x86_64-unknown-linux-musl/release
+        chmod +x pkg/AppImage/AppImage.sh
+        ./pkg/AppImage/AppImage.sh
 
     - uses: actions/upload-artifact@v4
       if: runner.os == 'Linux'
