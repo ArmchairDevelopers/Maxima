@@ -4,6 +4,7 @@ package eadp.rtm;
 import "common.proto";
 import "requests.proto";
 import "responses.proto";
+import "notification.proto";
 
 message Communication {
     CommunicationV1 v1 = 1;
@@ -16,11 +17,19 @@ message CommunicationV1 {
         PresenceSubscribeV1 presenceSubscribe = 2;
         PresenceUpdateV1 presenceUpdate = 5;
         PresenceV1 presence = 7;
+        NotificationV1 notification = 8;
         ErrorV1 error = 13;
         ReconnectRequestV1 reconnectRequest = 14;
         SuccessV1 success = 15;
         HeartbeatV1 heartbeat = 20;
+        WorldChatResponseV1 worldChatResponse = 22;
+        WorldChatConfigurationRequestV1 worldChatConfigurationRequestV1 = 26;
+        WorldChatConfigurationResponseV1 worldChatConfigurationResponse = 27;
+        WorldChatChannelsRequestV1 worldChatChannelsRequestV1 = 28;
+        WorldChatChannelsResponseV1 worldChatChannelsResponse = 29;
+        ChatChannelsRequestV2 chatChannelsRequestV2 = 42;
         LoginRequestV3 loginRequestV3 = 46;
         SessionCleanupV1 sessionCleanupV1 = 49;
+        PresenceSubscribeAllFriendsV1 presenceSubscribeAllFriends = 51;
     }
 }

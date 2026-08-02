@@ -13,7 +13,8 @@ use prost::{
     bytes::{Buf, BufMut, BytesMut},
     Message,
 };
-use rustls::{ClientConfig, OwnedTrustAnchor};
+use rustls::pki_types::ServerName;
+use rustls::ClientConfig;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -92,25 +93,16 @@ impl RtmConnectionManager {
         request_rx: &mut mpsc::Receiver<RtmRequest>,
         update_presence_tx: &mut mpsc::Sender<communication_v1::Body>,
     ) -> Result<(), Box<dyn Error>> {
-        let anchors = TLS_SERVER_ROOTS.0.iter().map(|ta| {
-            OwnedTrustAnchor::from_subject_spki_name_constraints(
-                ta.subject,
-                ta.spki,
-                ta.name_constraints,
-            )
-        });
-
         let mut store = rustls::RootCertStore::empty();
-        store.add_server_trust_anchors(anchors);
+        store.roots.append(&mut TLS_SERVER_ROOTS.to_owned());
 
         let config = ClientConfig::builder()
-            .with_safe_defaults()
             .with_root_certificates(store)
             .with_no_client_auth();
 
         let connector = TlsConnector::from(Arc::new(config));
 
-        let domain = rustls::ServerName::try_from(RTM_DOMAIN)?;
+        let domain = ServerName::try_from(RTM_DOMAIN)?;
         let mut tls_stream = connector.connect(domain, stream).await?;
 
         let mut pending_responses: HashMap<String, oneshot::Sender<Communication>> = HashMap::new();
