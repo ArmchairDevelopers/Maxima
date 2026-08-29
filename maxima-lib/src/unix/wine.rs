@@ -29,7 +29,7 @@ use crate::util::{
 };
 
 lazy_static! {
-    static ref PROTON_PATTERN: Regex = Regex::new(r"GE-Proton\d+-\d+\.tar\.gz").unwrap();
+    static ref PROTON_PATTERN: Regex = Regex::new(r"GE-Proton\d+-\d+-x86_64\.tar\.gz").unwrap();
 }
 
 // A Proton verb to use
