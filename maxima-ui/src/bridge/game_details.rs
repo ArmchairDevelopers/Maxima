@@ -1,29 +1,29 @@
 use egui::Context;
-use std::sync::mpsc::Sender;
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    GameDetails,
     bridge_thread::{BackendError, InteractThreadGameDetailsResponse, MaximaLibResponse},
     util::markdown::html_to_easymark,
-    GameDetails,
 };
 use maxima::core::{
-    service_layer::{
-        ServiceGameSystemRequirements, ServiceGameSystemRequirementsRequestBuilder,
-        SERVICE_REQUEST_GAMESYSTEMREQUIREMENTS,
-    },
     LockedMaxima,
+    service_layer::{
+        SERVICE_REQUEST_GAMESYSTEMREQUIREMENTS, ServiceGameSystemRequirements,
+        ServiceGameSystemRequirementsRequestBuilder,
+    },
 };
 
 pub async fn game_details_request(
     maxima_arc: LockedMaxima,
     slug: String,
-    channel: Sender<MaximaLibResponse>,
+    channel: UnboundedSender<MaximaLibResponse>,
     ctx: &Context,
 ) -> Result<(), BackendError> {
     let maxima = maxima_arc.lock().await;
 
     let rq = maxima.service_layer().request(
-        SERVICE_REQUEST_GAMESYSTEMREQUIREMENTS,
+        &SERVICE_REQUEST_GAMESYSTEMREQUIREMENTS,
         ServiceGameSystemRequirementsRequestBuilder::default()
             .slug(slug.clone())
             .locale(maxima.locale().short_str().to_owned())
@@ -31,8 +31,6 @@ pub async fn game_details_request(
             .unwrap(),
     );
     let rq: ServiceGameSystemRequirements = rq.await?;
-
-    //TODO: parse async
 
     let (min, rec) = if rq.system_requirements().len() >= 1 {
         (
@@ -54,7 +52,7 @@ pub async fn game_details_request(
             system_requirements_rec: rec,
         },
     });
-    let _ = channel.send(res);
+    channel.send(res).ok();
     egui::Context::request_repaint(&ctx);
     Ok(())
 }

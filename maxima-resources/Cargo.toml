@@ -1,8 +1,8 @@
 [package]
 name = "maxima-resources"
-version = "0.1.0"
-authors = ["Sean Kahler <sean@battleda.sh>"]
-edition = "2021"
+version = { workspace = true }
+authors = { workspace = true }
+edition = { workspace = true }
 
 [dependencies]
 winres = "0.1.12"

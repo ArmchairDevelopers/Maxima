@@ -1,10 +1,10 @@
+use crate::lsx::connection::ConnectionState;
 use crate::{
     core::service_layer::{
-        ServiceEntitlement, ServiceSdkEntitlementsRequestBuilder, ServiceSdkEntitlementsResult,
-        SERVICE_REQUEST_SDKENTITLEMENTS,
+        SERVICE_REQUEST_SDKENTITLEMENTS, ServiceEntitlement, ServiceSdkEntitlementsRequestBuilder,
+        ServiceSdkEntitlementsResult,
     },
     lsx::{
-        connection::LockedConnectionState,
         request::LSXRequestError,
         types::{
             LSXEntitlement, LSXQueryEntitlements, LSXQueryEntitlementsResponse, LSXResponseType,
@@ -14,10 +14,10 @@ use crate::{
 };
 
 pub async fn handle_query_entitlements_request(
-    state: LockedConnectionState,
+    state: &mut ConnectionState,
     request: LSXQueryEntitlements,
 ) -> Result<Option<LSXResponseType>, LSXRequestError> {
-    let maxima = state.write().await.maxima_arc();
+    let maxima = state.maxima().clone();
     let maxima = maxima.lock().await;
     let service_layer = maxima.service_layer();
 
@@ -25,7 +25,7 @@ pub async fn handle_query_entitlements_request(
 
     let response: ServiceSdkEntitlementsResult = service_layer
         .request(
-            SERVICE_REQUEST_SDKENTITLEMENTS,
+            &SERVICE_REQUEST_SDKENTITLEMENTS,
             ServiceSdkEntitlementsRequestBuilder::default()
                 .page_number(1)
                 .page_size(100)
@@ -33,7 +33,8 @@ pub async fn handle_query_entitlements_request(
                 .include_child_groups(false)
                 .entitlement_tag("".to_string())
                 .group_names([request.attr_Group.clone()].to_vec())
-                .build().unwrap(),
+                .build()
+                .unwrap(),
         )
         .await?;
 
@@ -45,8 +46,8 @@ pub async fn handle_query_entitlements_request(
         lsx_entitlements.push(LSXEntitlement {
             attr_LastModifiedDate: "0000-00-00T00:00:00".to_string(), // it's like this in EAD too
             attr_EntitlementId: entitlement.id().parse::<u64>()?,
-            attr_UseCount: entitlement.use_count().clone(),
-            attr_Version: entitlement.version().clone(),
+            attr_UseCount: *entitlement.use_count(),
+            attr_Version: *entitlement.version(),
             attr_ItemId: entitlement.product_id().clone(),
             attr_ResourceId: String::new(),
             attr_GrantDate: entitlement.grant_date().to_string(),

@@ -1,23 +1,20 @@
 use std::{
-    os::raw::{c_char, c_int, c_uchar, c_uint, c_ulong, c_ushort, c_void},
+    os::raw::{c_char, c_int, c_uint, c_ulong, c_ushort},
     ptr,
 };
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use flate2::raw::{gz_headerp, mz_stream, z_streamp};
-use log::error;
+use libz_sys::{gz_headerp, z_stream as mz_stream, z_streamp};
 
 pub const Z_ENOUGH_LENS: usize = 852;
 pub const Z_ENOUGH_DISTS: usize = 592;
 pub const Z_ENOUGH: usize = Z_ENOUGH_LENS + Z_ENOUGH_DISTS;
 
-const Z_MAGIC: u32 = u32::from_be_bytes(*b"ZSTA");
-
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZCode {
-    pub op: c_uchar,
-    pub bits: c_uchar,
+    pub op: u8,
+    pub bits: u8,
     pub val: c_ushort,
 }
 
@@ -73,70 +70,46 @@ pub struct ZInflateState {
     pub was: c_uint,
 }
 
-#[cfg(not(windows))]
-macro_rules! if_win {
-    ($_zng:tt, $not_zng:tt) => {
-        $not_zng
-    };
-}
-
-#[cfg(windows)]
-macro_rules! if_win {
-    ($zng:tt, $_not_zng:tt) => {
-        $zng
-    };
-}
-
-type ZSize = if_win!(u32, c_ulong);
-type ZChecksum = if_win!(u32, c_ulong);
-
-pub(crate) fn write_zlib_state(buf: &mut BytesMut, stream: &mut mz_stream) {
-    buf.put_u32(Z_MAGIC);
-
+pub fn write_zlib_state(buf: &mut BytesMut, stream: &mut mz_stream) {
+    // `as u64` casts: c_ulong is u32 on Windows, u64 on 64-bit Unix.
     buf.put_u64(stream.total_in as u64);
     buf.put_u64(stream.total_out as u64);
     buf.put_i32(stream.data_type);
     buf.put_u64(stream.adler as u64);
 
     let state = stream.state as *mut ZInflateState;
-    let state_ref = unsafe { &mut *state };
+    assert!(!state.is_null(), "zlib stream has no inflate state");
+    let state_ref = unsafe { &*state };
 
-    let size = std::mem::size_of::<ZInflateState>();
-    let mut buffer = vec![0; size];
+    let size = size_of::<ZInflateState>();
+    let mut blob = vec![0u8; size];
     unsafe {
-        ptr::copy_nonoverlapping(state, buffer.as_mut_ptr() as *mut ZInflateState, 1);
+        ptr::copy_nonoverlapping(state as *const u8, blob.as_mut_ptr(), size);
     }
-
-    for byte in buffer {
-        buf.put_u8(byte);
-    }
+    buf.extend_from_slice(&blob);
 
     if !state_ref.window.is_null() {
-        let window_size = 1 << state_ref.wbits;
-        let mut window_buffer = vec![0; window_size];
-        unsafe {
-            ptr::copy_nonoverlapping(state_ref.window, window_buffer.as_mut_ptr(), window_size);
-        }
-
-        for byte in window_buffer {
-            buf.put_i8(byte);
-        }
+        let window_size = 1usize << state_ref.wbits;
+        let window =
+            unsafe { std::slice::from_raw_parts(state_ref.window as *const u8, window_size) };
+        buf.extend_from_slice(window);
     }
 
-    let mut lencode_index = unsafe { state_ref.lencode.offset_from(state_ref.codes.as_ptr()) };
-    let mut distcode_index = unsafe { state_ref.distcode.offset_from(state_ref.codes.as_ptr()) };
-    let mut next_index = unsafe { state_ref.next.offset_from(state_ref.codes.as_ptr()) };
+    let base = state_ref.codes.as_ptr();
+    let lencode_index = unsafe { state_ref.lencode.offset_from(base) };
+    let distcode_index = unsafe { state_ref.distcode.offset_from(base) };
+    let next_index = unsafe { state_ref.next.offset_from(base) };
 
-    if lencode_index > Z_ENOUGH.try_into().unwrap() {
-        lencode_index = 0;
-    }
-
-    if distcode_index > Z_ENOUGH.try_into().unwrap() {
-        distcode_index = 0;
-    }
-
-    if next_index > Z_ENOUGH.try_into().unwrap() {
-        next_index = 0;
+    for (name, idx) in [
+        ("lencode", lencode_index),
+        ("distcode", distcode_index),
+        ("next", next_index),
+    ] {
+        assert!(
+            (0..Z_ENOUGH as isize).contains(&idx),
+            "Can't serialize this zlib state, {name} out of range \
+             (lencode: {lencode_index}, distcode: {distcode_index}, next: {next_index})"
+        );
     }
 
     buf.put_u32(lencode_index as u32);
@@ -147,51 +120,39 @@ pub(crate) fn write_zlib_state(buf: &mut BytesMut, stream: &mut mz_stream) {
     buf.put_u32(state_ref.distbits);
 }
 
-pub(crate) fn restore_zlib_state(buf: &mut Bytes, stream: &mut mz_stream) {
-    if buf.get_u32() != Z_MAGIC {
-        error!("Invalid magic number while reading zlib state");
-        return;
-    }
-
-    stream.total_in = buf.get_u64() as ZSize;
-    stream.total_out = buf.get_u64() as ZSize;
+pub fn restore_zlib_state(buf: &mut Bytes, stream: &mut mz_stream) {
+    stream.total_in = buf.get_u64() as _;
+    stream.total_out = buf.get_u64() as _;
     stream.data_type = buf.get_i32();
-    stream.adler = buf.get_u64() as ZChecksum;
+    stream.adler = buf.get_u64() as _;
 
     let state = stream.state as *mut ZInflateState;
+    assert!(!state.is_null(), "zlib stream has no inflate state");
+
+    let size = size_of::<ZInflateState>();
+    let blob = buf.copy_to_bytes(size);
+    unsafe {
+        ptr::copy_nonoverlapping(blob.as_ptr(), state as *mut u8, size);
+        (*state).strm = stream;
+    }
+
     let state_ref = unsafe { &mut *state };
 
-    let size = std::mem::size_of::<ZInflateState>();
-    for i in 0..size {
-        let byte = buf.get_u8();
-        unsafe {
-            ptr::copy_nonoverlapping(
-                &byte,
-                (state as *mut c_uchar).offset(i.try_into().unwrap()),
-                1,
-            );
-        }
-    }
-    unsafe {
-        (*state).strm = &mut *stream;
-    }
-
     if !state_ref.window.is_null() {
-        let window_size = 1 << state_ref.wbits;
+        let window_size = 1usize << state_ref.wbits;
+        let window = buf.copy_to_bytes(window_size);
 
-        let streamp = stream as z_streamp;
+        // libz-sys wraps C function pointers in Option;
+        let zalloc = stream.zalloc;
         state_ref.window =
-            unsafe { (stream.zalloc)(streamp as *mut c_void, 1, window_size) } as *mut i8;
+            unsafe { zalloc(stream.opaque, 1, window_size as c_uint) as *mut c_char };
+        assert!(
+            !state_ref.window.is_null(),
+            "zalloc failed for inflate window"
+        );
 
-        for i in 0..window_size {
-            let byte = buf.get_u8();
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    &byte,
-                    state_ref.window.offset(i.try_into().unwrap()) as *mut u8,
-                    1,
-                );
-            }
+        unsafe {
+            ptr::copy_nonoverlapping(window.as_ptr(), state_ref.window as *mut u8, window_size);
         }
     }
 
@@ -199,13 +160,21 @@ pub(crate) fn restore_zlib_state(buf: &mut Bytes, stream: &mut mz_stream) {
     let distcode = buf.get_u32() as isize;
     let nextcode = buf.get_u32() as isize;
 
-    if lencode > Z_ENOUGH.try_into().unwrap() {
-        panic!("Can't deserialize this zlib state, lencode too high!");
+    for (name, idx) in [
+        ("lencode", lencode),
+        ("distcode", distcode),
+        ("next", nextcode),
+    ] {
+        assert!(
+            (0..Z_ENOUGH as isize).contains(&idx),
+            "Can't deserialize this zlib state, {name} out of range"
+        );
     }
 
-    state_ref.lencode = unsafe { state_ref.codes.as_ptr().offset(lencode) as *mut ZCode };
-    state_ref.distcode = unsafe { state_ref.codes.as_ptr().offset(distcode) as *mut ZCode };
-    state_ref.next = unsafe { state_ref.codes.as_ptr().offset(nextcode) as *mut ZCode };
+    let base = state_ref.codes.as_mut_ptr();
+    state_ref.lencode = unsafe { base.offset(lencode) };
+    state_ref.distcode = unsafe { base.offset(distcode) };
+    state_ref.next = unsafe { base.offset(nextcode) };
 
     state_ref.lenbits = buf.get_u32();
     state_ref.distbits = buf.get_u32();

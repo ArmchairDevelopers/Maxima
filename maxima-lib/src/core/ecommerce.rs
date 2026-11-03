@@ -50,7 +50,7 @@ pub async fn request_offer_data(
     locale: &str,
 ) -> Result<CommerceOffer, ECommerceError> {
     let res = Client::new()
-        .get(&format!("{}/public/{}/{}", API_ECOMMERCE, offer, locale))
+        .get(format!("{}/public/{}/{}", API_ECOMMERCE, offer, locale))
         .header("AuthToken", access_token)
         .send()
         .await?;
@@ -80,7 +80,7 @@ macro_rules! ecommerce_type {
             ),* $(,)?
         }
     ) => {
-        paste::paste! {
+        pastey::paste! {
             // Main struct definition
             $(#[$message_attr])*
             #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -102,7 +102,7 @@ macro_rules! ecommerce_type {
 
 macro_rules! ecommerce_enum {
     ($name:ident, { $($field:tt)* }) => {
-        paste::paste! {
+        pastey::paste! {
             #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq)]
             #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
             pub enum [<Commerce $name>] {

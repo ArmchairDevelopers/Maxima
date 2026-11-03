@@ -1,22 +1,22 @@
 use crate::{
+    GameDetailsWrapper, GameInfo, GameSettings, GameVersionInfo,
     bridge_thread::{BackendError, InteractThreadGameListResponse, MaximaLibResponse},
     ui_image::UIImageCacheLoaderCommand,
-    GameDetailsWrapper, GameInfo, GameVersionInfo,
 };
 use egui::Context;
 use log::{debug, error, info};
 use maxima::{
     core::{
-        service_layer::{
-            ServiceGame, ServiceGameHub, ServiceGameHubCollection, ServiceGameImagesRequestBuilder,
-            ServiceHeroBackgroundImageRequestBuilder, ServiceLayerClient,
-            SERVICE_REQUEST_GAMEIMAGES, SERVICE_REQUEST_GETHEROBACKGROUNDIMAGE,
-        },
         LockedMaxima,
+        service_layer::{
+            SERVICE_REQUEST_GAMEIMAGES, SERVICE_REQUEST_GETHEROBACKGROUNDIMAGE, ServiceGame,
+            ServiceGameHubCollection, ServiceGameImagesRequestBuilder,
+            ServiceHeroBackgroundImageRequestBuilder, ServiceLayerClient,
+        },
     },
     util::native::maxima_dir,
 };
-use std::{fs, sync::mpsc::Sender};
+use tokio::sync::mpsc::UnboundedSender;
 
 fn get_preferred_bg_hero(heroes: &Option<ServiceGameHubCollection>) -> Option<String> {
     let heroes = match heroes {
@@ -103,7 +103,7 @@ async fn handle_images(
     has_hero: bool,
     has_logo: bool,
     has_background: bool,
-    channel: Sender<UIImageCacheLoaderCommand>,
+    channel: UnboundedSender<UIImageCacheLoaderCommand>,
     service_layer: ServiceLayerClient,
 ) -> Result<(), BackendError> {
     debug!("handling image downloads for {}", &slug);
@@ -112,7 +112,7 @@ async fn handle_images(
     } else {
         Some(
             service_layer.request(
-                SERVICE_REQUEST_GAMEIMAGES,
+                &SERVICE_REQUEST_GAMEIMAGES,
                 ServiceGameImagesRequestBuilder::default()
                     .should_fetch_context_image(!has_logo)
                     .should_fetch_backdrop_images(!has_hero)
@@ -127,7 +127,7 @@ async fn handle_images(
     } else {
         Some(
             service_layer.request(
-                SERVICE_REQUEST_GETHEROBACKGROUNDIMAGE,
+                &SERVICE_REQUEST_GETHEROBACKGROUNDIMAGE,
                 ServiceHeroBackgroundImageRequestBuilder::default()
                     .game_slug(slug.clone())
                     .locale(locale.clone())
@@ -144,23 +144,29 @@ async fn handle_images(
 
     if !has_hero {
         if let Some(hero) = get_preferred_hero_image(&images_0).await {
-            channel.send(UIImageCacheLoaderCommand::ProvideRemote(
-                crate::ui_image::UIImageType::Hero(slug.clone()),
-                hero,
-            ))?
+            channel
+                .send(UIImageCacheLoaderCommand::ProvideRemote(
+                    crate::ui_image::UIImageType::Hero(slug.clone()),
+                    hero,
+                ))
+                .ok();
         }
     }
 
     if !has_logo {
         if let Some(logo) = get_logo_image(&images_0) {
-            channel.send(UIImageCacheLoaderCommand::ProvideRemote(
-                crate::ui_image::UIImageType::Logo(slug.clone()),
-                logo,
-            ))?
+            channel
+                .send(UIImageCacheLoaderCommand::ProvideRemote(
+                    crate::ui_image::UIImageType::Logo(slug.clone()),
+                    logo,
+                ))
+                .ok();
         } else {
-            channel.send(UIImageCacheLoaderCommand::Stub(
-                crate::ui_image::UIImageType::Logo(slug.clone()),
-            ))?
+            channel
+                .send(UIImageCacheLoaderCommand::Stub(
+                    crate::ui_image::UIImageType::Logo(slug.clone()),
+                ))
+                .ok();
         }
     }
 
@@ -174,10 +180,12 @@ async fn handle_images(
 
     if !has_background {
         if let Some(background_image) = get_preferred_bg_hero(&images_1) {
-            channel.send(UIImageCacheLoaderCommand::ProvideRemote(
-                crate::ui_image::UIImageType::Background(slug),
-                background_image,
-            ))?
+            channel
+                .send(UIImageCacheLoaderCommand::ProvideRemote(
+                    crate::ui_image::UIImageType::Background(slug),
+                    background_image,
+                ))
+                .ok();
         }
     }
 
@@ -186,30 +194,41 @@ async fn handle_images(
 
 pub async fn get_games_request(
     maxima_arc: LockedMaxima,
-    channel: Sender<MaximaLibResponse>,
-    channel1: Sender<UIImageCacheLoaderCommand>,
+    channel: UnboundedSender<MaximaLibResponse>,
+    channel1: UnboundedSender<UIImageCacheLoaderCommand>,
     ctx: &Context,
 ) -> Result<(), BackendError> {
     debug!("received request to load games");
-    let mut maxima = maxima_arc.lock().await;
-    let service_layer = maxima.service_layer().clone();
-    let locale = maxima.locale().short_str().to_owned();
-    let logged_in = maxima.auth_storage().lock().await.current().is_some();
-    if !logged_in {
-        return Err(BackendError::LoggedOut);
-    }
 
-    let owned_games = maxima.mut_library().games().await?;
+    let (service_layer, locale, owned_games) = {
+        let mut maxima = maxima_arc.lock().await;
+        let service_layer = maxima.service_layer().clone();
+        let locale = maxima.locale().short_str().to_owned();
+        let logged_in = maxima.auth_storage().lock().await.current().is_some();
+        if !logged_in {
+            return Err(BackendError::LoggedOut);
+        }
+        let owned_games = maxima.mut_library().games().await?.clone();
+        (service_layer, locale, owned_games)
+    };
 
     for game in owned_games {
         let slug = game.base_offer().slug().clone();
         info!("processing {}", &slug);
-
         let downloads = game.base_offer().offer().downloads();
         let opt = if downloads.len() == 1 {
             &downloads[0]
         } else {
-            downloads.iter().find(|item| item.download_type() == "LIVE").unwrap()
+            match downloads.iter().find(|item| item.download_type() == "LIVE") {
+                Some(item) => item,
+                None => {
+                    error!(
+                        "Cannot find LIVE download for game with multiple downloads: {}",
+                        &slug
+                    );
+                    continue;
+                }
+            }
         };
 
         let version = if let Ok(version) = game.base_offer().installed_version().await {
@@ -232,25 +251,32 @@ pub async fn get_games_request(
             installed: game.base_offer().is_installed().await,
             has_cloud_saves: game.base_offer().offer().has_cloud_save(),
         };
+
         let slug = game_info.slug.clone();
-        let settings = crate::GameSettings {
-            //TODO: eventually support cloud saves, the option is here for that but for now, keep it disabled in ui!
-            cloud_saves: true,
-            launch_args: String::new(),
+        let settings = GameSettings {
             exe_override: String::new(),
+            launch_args: String::new(),
+            cloud_saves: true,
         };
-        let res = MaximaLibResponse::GameInfoResponse(InteractThreadGameListResponse {
-            game: game_info,
-            settings,
-        });
-        channel.send(res)?;
+
+        channel
+            .send(MaximaLibResponse::GameInfoResponse(
+                InteractThreadGameListResponse {
+                    game: game_info,
+                    settings,
+                },
+            ))
+            .ok();
 
         let bg = maxima_dir()?.join("cache/ui/images/").join(&slug).join("background.jpg");
         let game_hero = maxima_dir()?.join("cache/ui/images/").join(&slug).join("hero.jpg");
         let game_logo = maxima_dir()?.join("cache/ui/images/").join(&slug).join("logo.png");
-        let has_hero = fs::metadata(&game_hero).is_ok();
-        let has_logo = fs::metadata(&game_logo).is_ok();
-        let has_background = fs::metadata(&bg).is_ok();
+
+        let (has_hero, has_logo, has_background) = tokio::join!(
+            async { tokio::fs::metadata(&game_hero).await.is_ok() },
+            async { tokio::fs::metadata(&game_logo).await.is_ok() },
+            async { tokio::fs::metadata(&bg).await.is_ok() },
+        );
 
         if !has_hero || !has_logo || !has_background {
             //we're like 20 tasks deep i swear but this shit's gonna be real fast, trust
@@ -259,7 +285,7 @@ pub async fn get_games_request(
             let channel_send = channel1.clone();
             let service_layer_send = service_layer.clone();
             tokio::task::spawn(async move {
-                handle_images(
+                let _ = handle_images(
                     slug_send,
                     locale_send,
                     has_hero,
@@ -268,7 +294,7 @@ pub async fn get_games_request(
                     channel_send,
                     service_layer_send,
                 )
-                .await
+                .await;
             });
             tokio::task::yield_now().await;
         }

@@ -1,19 +1,20 @@
 use std::{
     collections::HashMap,
     error::Error,
-    io::{self, ErrorKind},
+    io::{self},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use super::proto::{communication_v1, Communication, CommunicationV1};
 use super::RtmError;
+use super::proto::{Communication, CommunicationV1, communication_v1};
 use log::{error, warn};
 use prost::{
-    bytes::{Buf, BufMut, BytesMut},
     Message,
+    bytes::{Buf, BufMut, BytesMut},
 };
-use rustls::{ClientConfig, OwnedTrustAnchor};
+use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::ServerName;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -92,25 +93,16 @@ impl RtmConnectionManager {
         request_rx: &mut mpsc::Receiver<RtmRequest>,
         update_presence_tx: &mut mpsc::Sender<communication_v1::Body>,
     ) -> Result<(), Box<dyn Error>> {
-        let anchors = TLS_SERVER_ROOTS.0.iter().map(|ta| {
-            OwnedTrustAnchor::from_subject_spki_name_constraints(
-                ta.subject,
-                ta.spki,
-                ta.name_constraints,
-            )
-        });
-
-        let mut store = rustls::RootCertStore::empty();
-        store.add_server_trust_anchors(anchors);
+        let mut store = RootCertStore::empty();
+        store.extend(TLS_SERVER_ROOTS.iter().cloned());
 
         let config = ClientConfig::builder()
-            .with_safe_defaults()
             .with_root_certificates(store)
             .with_no_client_auth();
 
         let connector = TlsConnector::from(Arc::new(config));
 
-        let domain = rustls::ServerName::try_from(RTM_DOMAIN)?;
+        let domain = ServerName::try_from(RTM_DOMAIN)?;
         let mut tls_stream = connector.connect(domain, stream).await?;
 
         let mut pending_responses: HashMap<String, oneshot::Sender<Communication>> = HashMap::new();
@@ -136,25 +128,32 @@ impl RtmConnectionManager {
                                     expected_size = bytes.get_i32();
                                 }
 
+                                if expected_size <= 0 || expected_size as usize > 4 * 1024 * 1024 {
+                                    warn!("Invalid RTM frame size: {}", expected_size);
+                                    break;
+                                }
+
                                 if bytes.len() < expected_size as usize {
                                     break;
                                 }
 
-                                let buf = bytes.clone().freeze().slice(0..expected_size as usize);
+                                let buf = bytes.split_to(expected_size as usize).freeze();
                                 let msg = Communication::decode(buf)?;
-                                let id = &msg.v1.as_ref().ok_or(RtmError::NoBody)?.request_id;
+                                let id = match msg.body.as_ref() {
+                                    Some(crate::rtm::proto::communication::Body::V1(v1)) => &v1.request_id,
+                                    _ => return Err(Box::new(RtmError::NoBody)),
+                                };
 
                                 if let Some(tx) =
                                     pending_responses.remove(id)
                                 {
-                                    tx.send(msg).unwrap();
-                                } else if id.is_empty() {
-                                    if let Some(body) = &msg.v1.as_ref().ok_or(RtmError::NoBody)?.body {
-                                        update_presence_tx.send(body.clone()).await?;
-                                    }
+                                    let _ = tx.send(msg);
+                                } else if id.is_empty()
+                                    && let Some(crate::rtm::proto::communication::Body::V1(v1)) = &msg.body
+                                    && let Some(body) = &v1.body {
+                                    update_presence_tx.send(body.clone()).await?;
                                 }
 
-                                bytes.advance(expected_size as usize);
                                 expected_size = -1;
                             }
                         },
@@ -167,10 +166,12 @@ impl RtmConnectionManager {
                 request = request_rx.recv(), if expected_size == -1 => {
                     if let Some(request) = request {
                         let communication = Communication {
-                            v1: Some(CommunicationV1 {
-                                request_id: request.id.to_owned(),
-                                body: Some(request.payload),
-                            }),
+                            body: Some(crate::rtm::proto::communication::Body::V1(
+                                CommunicationV1 {
+                                    request_id: request.id.to_owned(),
+                                    body: Some(request.payload),
+                                }
+                            )),
                         };
 
                         let mut buf = BytesMut::new();
@@ -207,15 +208,13 @@ impl RtmConnectionManager {
             .await?;
 
         match response_rx.await {
-            Ok(response) => Ok(response
-                .v1
-                .ok_or(RtmError::NoBody)?
-                .body
-                .ok_or(RtmError::NoBody)?),
-            Err(_) => Err(RtmError::Io(io::Error::new(
-                ErrorKind::Other,
-                "Failed to receive response",
-            ))),
+            Ok(response) => match response.body {
+                Some(crate::rtm::proto::communication::Body::V1(v1)) => {
+                    v1.body.ok_or(RtmError::NoBody)
+                }
+                _ => Err(RtmError::NoBody),
+            },
+            Err(_) => Err(RtmError::Io(io::Error::other("Failed to receive response"))),
         }
     }
 

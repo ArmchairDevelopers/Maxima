@@ -1,7 +1,9 @@
-use egui::{pos2, vec2, Align2, Color32, FontId, Mesh, Rect, Rounding, Shape, Stroke, Ui, Widget};
+use crate::{APP_MARGIN, MaximaEguiApp, bridge_thread::MaximaLibRequest};
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Mesh, Rect, Shape, Stroke, StrokeKind, Ui, Widget, pos2,
+    vec2,
+};
 use humansize::DECIMAL;
-
-use crate::{MaximaEguiApp, APP_MARGIN};
 
 #[derive(Clone)]
 pub struct QueuedDownload {
@@ -20,7 +22,9 @@ fn render_queued(app: &mut MaximaEguiApp, ui: &mut Ui, game: &QueuedDownload, is
     let container_size = vec2(ui.available_width(), 160.0);
     ui.allocate_ui(container_size, |ui| {
         let game_dl = game;
-        let game = app.games.get_mut(&game.slug).unwrap();
+        let Some(game) = app.games.get_mut(&game_dl.slug) else {
+            return; // game not loaded yet, skip rendering this frame
+        };
         let (hero, logo) = {
             (
                 app.img_cache.get(crate::ui_image::UIImageType::Hero(game.slug.clone())),
@@ -32,19 +36,23 @@ fn render_queued(app: &mut MaximaEguiApp, ui: &mut Ui, game: &QueuedDownload, is
             max: ui.cursor().min + container_size,
         };
 
-        let corner_radius = 8.0;
+        let corner_radius = 8;
 
-        ui.painter().rect_filled(rect, Rounding::same(corner_radius), Color32::BLACK);
+        ui.painter().rect_filled(rect, CornerRadius::same(corner_radius), Color32::BLACK);
 
-        let img_rounding = Rounding {
+        let img_rounding = CornerRadius {
             nw: corner_radius,
-            ne: 0.0,
+            ne: 0,
             sw: corner_radius,
-            se: 0.0,
+            se: 0,
         };
         let img_response = if let Some(img) = hero {
             let img_size = vec2((160.0 / img.size_vec2().y) * img.size_vec2().x, 160.0);
-            ui.add(egui::Image::new((img.id(), img_size)).rounding(img_rounding).max_size(img_size))
+            ui.add(
+                egui::Image::new((img.id(), img_size))
+                    .corner_radius(img_rounding)
+                    .max_size(img_size),
+            )
         } else {
             let response = ui.allocate_response(vec2(284.0, 16.0), egui::Sense::click());
             ui.painter().rect_filled(response.rect, img_rounding, Color32::GRAY);
@@ -84,9 +92,10 @@ fn render_queued(app: &mut MaximaEguiApp, ui: &mut Ui, game: &QueuedDownload, is
 
         ui.painter().rect(
             rect,
-            Rounding::same(corner_radius),
+            CornerRadius::same(corner_radius),
             Color32::TRANSPARENT,
             Stroke::new(2.0, Color32::WHITE),
+            StrokeKind::Outside,
         );
 
         ui.painter().text(
@@ -103,20 +112,21 @@ fn render_queued(app: &mut MaximaEguiApp, ui: &mut Ui, game: &QueuedDownload, is
         let button_size = 40.0;
         let right_button_rect = Rect {
             min: pos2(
-                rect.max.x - ((corner_radius - 1.0) + button_size),
-                rect.min.y + (corner_radius - 1.0),
+                rect.max.x - ((corner_radius as f32 - 1.0) + button_size),
+                rect.min.y + (corner_radius as f32 - 1.0),
             ),
             max: pos2(
-                rect.max.x - (corner_radius - 1.0),
-                rect.min.y + (corner_radius - 1.0) + button_size,
+                rect.max.x - (corner_radius as f32 - 1.0),
+                rect.min.y + (corner_radius as f32 - 1.0) + button_size,
             ),
         };
-        let left_button_rect = right_button_rect.translate(vec2(0.0, button_size + corner_radius));
+        let left_button_rect =
+            right_button_rect.translate(vec2(0.0, button_size + corner_radius as f32));
 
         if is_current {
             let progress_bar_rect = Rect {
                 min: img_response.rect.max + vec2(0.0, -18.0),
-                max: rect.max - vec2(corner_radius, corner_radius),
+                max: rect.max - vec2(corner_radius as f32, corner_radius as f32),
             };
 
             let progress_bar_progress = Rect {
@@ -131,11 +141,11 @@ fn render_queued(app: &mut MaximaEguiApp, ui: &mut Ui, game: &QueuedDownload, is
 
             ui.painter().rect_filled(
                 progress_bar_rect,
-                Rounding::same(0.0),
+                CornerRadius::same(0),
                 Color32::from_white_alpha(60),
             );
 
-            ui.painter().rect_filled(progress_bar_progress, Rounding::same(0.0), Color32::WHITE);
+            ui.painter().rect_filled(progress_bar_progress, CornerRadius::same(0), Color32::WHITE);
 
             ui.painter().text(
                 progress_bar_rect.min - vec2(0.0, 8.0),
@@ -158,26 +168,44 @@ fn render_queued(app: &mut MaximaEguiApp, ui: &mut Ui, game: &QueuedDownload, is
                 Color32::WHITE,
             );
 
+            let offer = game_dl.offer.clone();
             if ui.put(left_button_rect, egui::Button::new("🗙")).clicked() {
-                //TODO: Remove
+                let _ = app
+                    .backend
+                    .backend_commander
+                    .send(MaximaLibRequest::CancelInstallRequest(offer));
             }
             if ui.put(right_button_rect, egui::Button::new("⏸")).clicked() {
-                //TODO: Pause
+                let _ = app
+                    .backend
+                    .backend_commander
+                    .send(MaximaLibRequest::PauseInstallRequest(game_dl.offer.clone()));
+            }
+            if ui.put(right_button_rect, egui::Button::new("⮉")).clicked() {
+                let _ = app.backend.backend_commander.send(
+                    MaximaLibRequest::MoveInstallToTopRequest(game_dl.offer.clone()),
+                );
             }
         } else {
             ui.painter().text(
-                img_response.rect.max + vec2(18.0, -corner_radius),
+                img_response.rect.max + vec2(18.0, -(corner_radius as f32)),
                 Align2::LEFT_BOTTOM,
                 "Queued",
                 FontId::proportional(22.0),
                 Color32::WHITE,
             );
 
+            let offer = game_dl.offer.clone();
             if ui.put(left_button_rect, egui::Button::new("🗙")).clicked() {
-                //TODO: Remove
+                let _ = app
+                    .backend
+                    .backend_commander
+                    .send(MaximaLibRequest::CancelInstallRequest(offer));
             }
             if ui.put(right_button_rect, egui::Button::new("⮉")).clicked() {
-                //TODO: Move to top
+                let _ = app.backend.backend_commander.send(
+                    MaximaLibRequest::MoveInstallToTopRequest(game_dl.offer.clone()),
+                );
             }
         }
     });

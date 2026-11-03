@@ -1,6 +1,6 @@
 use crate::{
     lsx::{
-        connection::LockedConnectionState,
+        connection::ConnectionState,
         request::LSXRequestError,
         types::{
             LSXAreChunksInstalled, LSXAreChunksInstalledResponse,
@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub async fn handle_pi_availability_request(
-    _: LockedConnectionState,
+    _: &mut ConnectionState,
     _: LSXIsProgressiveInstallationAvailable,
 ) -> Result<Option<LSXResponseType>, LSXRequestError> {
     make_lsx_handler_response!(Response, IsProgressiveInstallationAvailableResponse, {
@@ -22,7 +22,7 @@ pub async fn handle_pi_availability_request(
 }
 
 pub async fn handle_pi_installed_chunks_request(
-    _: LockedConnectionState,
+    _: &mut ConnectionState,
     request: LSXAreChunksInstalled,
 ) -> Result<Option<LSXResponseType>, LSXRequestError> {
     make_lsx_handler_response!(Response, AreChunksInstalledResponse, {

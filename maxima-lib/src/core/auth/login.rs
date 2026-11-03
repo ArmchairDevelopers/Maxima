@@ -1,16 +1,17 @@
-use lazy_static::lazy_static;
 use regex::Regex;
+use std::sync::LazyLock;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
+use url::form_urlencoded;
 
 use crate::core::{auth::storage::AuthError, clients::JUNO_PC_CLIENT_ID};
 
 use super::context::AuthContext;
 
-lazy_static! {
-    static ref HTTP_PATTERN: Regex =
-        Regex::new(r"^([A-Za-z]+) +(.*) +(HTTP/[0-9][.][0-9])").unwrap();
-}
+static HTTP_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([A-Za-z]+) +(.*) +(HTTP/[0-9][.][0-9])")
+        .expect("HTTP pattern regex should be valid")
+});
 
 pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result<(), AuthError> {
     open::that(context.nucleus_auth_url(JUNO_PC_CLIENT_ID, "code")?)?;
@@ -35,23 +36,25 @@ pub async fn begin_oauth_login_flow<'a>(context: &mut AuthContext<'a>) -> Result
             let query = path_and_query
                 .split_once("?")
                 .map(|(_, qs)| qs.trim())
-                .map(querystring::querify)
+                .map(|qs| {
+                    let normalized = form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(form_urlencoded::parse(qs.as_bytes()))
+                        .finish();
+
+                    form_urlencoded::parse(normalized.as_bytes())
+                        .into_owned()
+                        .collect::<Vec<(String, String)>>()
+                })
                 .ok_or(AuthError::Query)?;
 
-            for query in query {
-                if query.0 == "code" {
-                    context.set_code(query.1);
+            for (key, value) in query {
+                if key == "code" {
+                    context.set_code(value.as_str());
                     return Ok(());
                 }
             }
 
-            return Err(AuthError::NoAuthCode.into());
+            return Err(AuthError::NoAuthCode);
         }
     }
-}
-
-// Use the OOA API to retrieve an access token without a captcha
-#[deprecated(note = "This method of login was patched and this function will be removed soon")]
-pub async fn manual_login(_persona: &str, _password: &str) -> Result<String, AuthError> {
-    unimplemented!();
 }

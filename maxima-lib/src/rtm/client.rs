@@ -1,23 +1,24 @@
-use std::{io, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use core::future::Future;
 use derive_builder::Builder;
 use derive_getters::Getters;
-use log::{debug, error, info, warn};
+use log::{debug, error, info};
 use moka::sync::Cache;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
 
 use super::{
+    RtmError,
     connection::RtmConnectionManager,
     proto::{
-        communication_v1, success_v1, BasicPresenceType, HeartbeatV1, LoginV3Response, Player,
-        PresenceUpdateV1, RichPresenceType, RichPresenceV1, SessionCleanupV1,
+        BasicPresenceType, HeartbeatV1, LoginV3Response, Player, PresenceSubscribeAllFriendsV1,
+        PresenceUpdateV1, RichPresenceType, RichPresenceV1, SessionCleanupV1, communication_v1,
+        success_v1,
     },
-    RtmError,
 };
 use crate::{
-    core::auth::storage::{AuthError, LockedAuthStorage, TokenError},
+    core::auth::storage::{AuthError, LockedAuthStorage},
     rtm::proto::{LoginRequestV3, PlatformV1, PresenceSubscribeV1, PresenceV1, UserType},
 };
 
@@ -28,19 +29,21 @@ macro_rules! send_and_forget_rtm_request {
 }
 
 macro_rules! send_rtm_request {
-    ($connection_manager: expr, $request_body_name: ident, $comm_name: ident, $response_body_name: ident, $response_comm_name: ident, $comm_initializer:tt) => {
+    ($connection_manager:expr, $request_body_name:ident, $comm_name:ident, $response_body_name:ident, $response_comm_name:ident, $comm_initializer:tt) => {
         {
             fn _rtm_transform(
                 fut: impl Future<Output = Result<communication_v1::Body, RtmError>> + Send,
             ) -> impl Future<Output = Result<$response_comm_name, RtmError>> + Send {
                 async move {
                     match fut.await? {
-                        communication_v1::Body::Success(success) => match success.body {
-                            Some(body) => match body {
-                                success_v1::Body::$response_body_name(data) => Ok(data),
-                                any => Err(RtmError::InvalidResponse(any)),
-                            },
-                            None => Err(RtmError::NoBody),
+                        communication_v1::Body::Success(success) => {
+                            match success.body {
+                                Some(body) => match body {
+                                    success_v1::Body::$response_body_name(data) => Ok(data),
+                                    body => Err(RtmError::InvalidResponse(body)),
+                                },
+                                None => Err(RtmError::NoBody),
+                            }
                         }
                         communication_v1::Body::Error(err) => Err(RtmError::V1(err)),
                         any => Err(RtmError::InvalidVariant(any)),
@@ -48,9 +51,13 @@ macro_rules! send_rtm_request {
                 }
             }
 
-            _rtm_transform($connection_manager.send_request(communication_v1::Body::$request_body_name($comm_name $comm_initializer)))
+            _rtm_transform(
+                $connection_manager.send_request(
+                    communication_v1::Body::$request_body_name($comm_name $comm_initializer)
+                )
+            )
         }
-    }
+    };
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,17 +151,12 @@ impl RtmClient {
 
         let cloned_presence_store = client.presence_store.clone();
         tokio::spawn(async move {
-            loop {
-                match receiver_tx.recv().await {
-                    Some(body) => {
-                        if let Err(err) =
-                            RtmClient::process_update(body, cloned_presence_store.clone()).await
-                        {
-                            error!("Failed to process update: {}", err);
-                        }
-                    }
-                    None => break,
-                };
+            while let Some(body) = receiver_tx.recv().await {
+                if let Err(err) =
+                    RtmClient::process_update(body, cloned_presence_store.clone()).await
+                {
+                    error!("Failed to process update: {}", err);
+                }
             }
         });
 
@@ -167,16 +169,11 @@ impl RtmClient {
     ) -> Result<(), RtmError> {
         match body {
             communication_v1::Body::Presence(presence) => {
-                if presence.client_version.is_none() {
+                if presence.client_version.is_empty() {
                     return Ok(());
                 }
 
-                let res: ClientVersion = serde_json::from_str(
-                    presence
-                        .client_version
-                        .as_ref()
-                        .ok_or(RtmError::InvalidClientVersion)?,
-                )?;
+                let res: ClientVersion = serde_json::from_str(&presence.client_version)?;
 
                 if res.client_type != "Client" && res.client_type != "LegacyClient" {
                     return Ok(());
@@ -230,12 +227,13 @@ impl RtmClient {
             product_id: "origin".to_owned(),
             platform: PlatformV1::Pc as i32,
             client_version: serde_json::to_string(&client_version)?,
-            session_key: None,
-            force_disconnect_session_key: None,
+            session_key: String::new(),
+            force_disconnect_session_key: String::new(),
         }).await?;
 
         for ele in res.connected_sessions {
-            let platform = PlatformV1::try_from(ele.platform)?;
+            let platform =
+                PlatformV1::try_from(ele.platform).unwrap_or(PlatformV1::UnknownPlatform);
             if platform != PlatformV1::Pc {
                 continue;
             }
@@ -250,11 +248,9 @@ impl RtmClient {
     pub async fn set_presence(
         &mut self,
         basic_presence: BasicPresence,
-        status: &str,
-        offer_id: &str,
+        game_name: &str, // e.g. "Apex Legends"
+        offer_id: &str,  // e.g. "Origin.OFR.50.0002148"
     ) -> Result<(), RtmError> {
-        info!("Updating RTM presence to '{}'", status);
-
         let rpc_data = CustomRichPresenceData {
             game_product_id: offer_id.to_owned(),
             version: 1,
@@ -268,12 +264,17 @@ impl RtmClient {
             BasicPresence::Online => BasicPresenceType::Online,
         };
 
+        // status is the JSON availability string, not a label
+        let status_json = serde_json::to_string(&serde_json::json!({
+            "presenceavailability": basic_presence_type.as_str_name().to_lowercase()
+        }))?;
+
         send_and_forget_rtm_request!(self.conn_man, PresenceUpdate, PresenceUpdateV1, {
-            status: "".to_owned(),
+            status: status_json,
             basic_presence_type: basic_presence_type as i32,
             user_defined_presence: "".to_owned(),
             rich_presence: Some(RichPresenceV1 {
-                game: status.to_owned(),
+                game: game_name.to_owned(),  // game name, not status text
                 platform: PlatformV1::Pc as i32,
                 game_mode_type: "".to_owned(),
                 game_mode: "".to_owned(),
@@ -288,10 +289,25 @@ impl RtmClient {
     }
 
     /// Subscribe to a list of user IDs' presences
-    pub async fn subscribe(&mut self, players: &Vec<String>) -> Result<(), RtmError> {
+    pub async fn subscribe(
+        &mut self,
+        _persona: Vec<String>,
+        players: &[String],
+    ) -> Result<(), RtmError> {
         send_and_forget_rtm_request!(self.conn_man, PresenceSubscribe, PresenceSubscribeV1, {
+            persona_id: vec![],
             players: players.iter().map(|id| Player{ player_id: id.to_owned(), product_id: String::from("origin"), }).collect()
         })
+        .await
+    }
+
+    pub async fn subscribe_all(&mut self) -> Result<(), RtmError> {
+        send_and_forget_rtm_request!(
+            self.conn_man,
+            PresenceSubscribeAllFriendsV1,
+            PresenceSubscribeAllFriendsV1,
+            {}
+        )
         .await
     }
 

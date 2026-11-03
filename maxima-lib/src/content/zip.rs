@@ -1,9 +1,9 @@
 use bytebuffer::{ByteBuffer, Endian};
 use derive_getters::Getters;
-use encoding::{all::WINDOWS_1252, DecoderTrap, Encoding};
+use encoding_rs::WINDOWS_1252;
 use log::{debug, warn};
-use reqwest::header::ToStrError;
 use reqwest::Client;
+use reqwest::header::ToStrError;
 use std::cmp;
 use std::string::FromUtf8Error;
 use thiserror::Error;
@@ -165,10 +165,11 @@ impl ZipFileEntry {
             debug!("Using UTF-8...");
             String::from_utf8(name_bytes)?
         } else {
-            match WINDOWS_1252.decode(&name_bytes, DecoderTrap::Strict) {
-                Ok(s) => s,
-                Err(_) => return Err(EntryError::Decode),
+            let (s, _, had_errors) = WINDOWS_1252.decode(&name_bytes);
+            if had_errors {
+                return Err(EntryError::Decode);
             }
+            s.into_owned()
         };
         entry.extra_field = data.read_bytes(extra_field_len as usize)?;
 
@@ -247,7 +248,7 @@ impl EndOfCentralDirectory {
         }
 
         let signature = data.read_u32()?;
-        if signature as u32 != ZIP_EOCD_SIGNATURE {
+        if signature != ZIP_EOCD_SIGNATURE {
             return Err(EOCDError::Signature(signature));
         }
 
@@ -271,7 +272,7 @@ impl EndOfCentralDirectory {
         }
 
         let signature = data.read_u32()?;
-        if signature as u32 != ZIP64_EOCD_SIGNATURE {
+        if signature != ZIP64_EOCD_SIGNATURE {
             return Err(ZipError::Signature(signature));
         }
 
@@ -283,12 +284,12 @@ impl EndOfCentralDirectory {
         data.read_u16()?;
         data.read_u16()?;
 
-        self.disk_number = data.read_u32()? as u32;
-        self.disk_number_with_cd = data.read_u32()? as u32;
+        self.disk_number = data.read_u32()?;
+        self.disk_number_with_cd = data.read_u32()?;
         self.disk_entries = data.read_i64()? as u64;
         self.total_entries = data.read_i64()? as u64;
         self.cd_size = data.read_i64()? as u64;
-        self.cd_offset = data.read_i64()? as i64;
+        self.cd_offset = data.read_i64()?;
         self.comment_length = 0;
 
         Ok(())
@@ -418,7 +419,7 @@ impl ZipFile {
                         idx: i,
                         total: eocd.total_entries,
                         err: format!("{:?}", err).to_string(),
-                    })
+                    });
                 }
                 Ok(e) => e,
             };

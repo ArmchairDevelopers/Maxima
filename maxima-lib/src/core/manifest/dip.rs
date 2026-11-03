@@ -1,10 +1,54 @@
 #![allow(non_snake_case)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::{core::manifest::ManifestError, util::native::platform_path};
+use crate::{
+    core::manifest::{ManifestError, bytes_to_string},
+    util::native::platform_path,
+};
 use derive_getters::Getters;
 use serde::Deserialize;
+
+#[derive(Default, Debug, Clone, Deserialize, PartialEq)]
+pub struct DiPContentIDs {
+    #[serde(rename = "contentID", default)]
+    pub items: Vec<String>,
+}
+
+#[derive(Default, Debug, Clone, Deserialize, PartialEq)]
+pub struct DiPUninstall {
+    pub path: String,
+}
+
+#[derive(Default, Debug, Clone, Deserialize, PartialEq)]
+pub struct DiPInstallManifest {
+    #[serde(rename = "filePath")]
+    pub file_path: String,
+}
+
+/// <gameTitle locale="en_US">SimCity 3000 Unlimited</gameTitle>
+#[derive(Default, Debug, Clone, Deserialize, PartialEq)]
+pub struct DiPGameTitle {
+    #[serde(rename = "@locale")]
+    pub locale: String,
+    #[serde(rename = "$text")]
+    pub title: String,
+}
+
+#[derive(Default, Debug, Clone, Deserialize, PartialEq)]
+pub struct DiPGameTitles {
+    #[serde(rename = "gameTitle", default)]
+    pub items: Vec<DiPGameTitle>,
+}
+
+/// <name locale="en_US">SimCity 3000 Unlimited Launcher</name>
+#[derive(Default, Debug, Clone, Deserialize, PartialEq)]
+pub struct DiPName {
+    #[serde(rename = "@locale")]
+    pub locale: String,
+    #[serde(rename = "$text")]
+    pub value: String,
+}
 
 macro_rules! dip_type {
     (
@@ -23,11 +67,9 @@ macro_rules! dip_type {
             ),* $(,)?
         }
     ) => {
-        paste::paste! {
-            // Main struct definition
+        pastey::paste! {
             $(#[$message_attr])*
             #[derive(Default, Debug, Clone, Deserialize, PartialEq, Getters)]
-            #[serde(rename_all = "camelCase")]
             pub struct [<DiP $message_name>] {
                 $(
                     $(#[$attr_field_attr])*
@@ -44,30 +86,19 @@ macro_rules! dip_type {
 }
 
 dip_type!(
-    Launcher;
-    attr {
-        uid: String,
-    },
-    data {
-        file_path: String,
-        execute_elevated: Option<bool>,
-        #[serde(default)]
-        trial: bool,
-    }
-);
-
-dip_type!(
     FeatureFlags;
     attr {
-        allowMultipleInstances: bool,
-        autoUpdateEnabled: bool,
-        dynamicContentSupportEnabled: bool,
-        enableDifferentialUpdate: bool,
-        enableOriginInGameAPI: bool,
-        forceTouchupInstallerAfterUpdate: bool,
-        languageChangeSupportEnabled: bool,
-        treatUpdatesAsMandatory: bool,
-        useGameVersionFromManifest: bool,
+        allowMultipleInstances: String,
+        autoUpdateEnabled: String,
+        dynamicContentSupportEnabled: String,
+        enableDifferentialUpdate: String,
+        enableOriginInGameAPI: String,
+        #[serde(default)]
+        enableVersionUpdate: String,
+        forceTouchupInstallerAfterUpdate: String,
+        languageChangeSupportEnabled: String,
+        treatUpdatesAsMandatory: String,
+        useGameVersionFromManifest: String,
     },
     data {}
 );
@@ -83,8 +114,10 @@ dip_type!(
 dip_type!(
     Requirements;
     attr {
+        #[serde(default)]
+        clientVersion: String,
         osMinVersion: String,
-        osReqs64Bit: bool,
+        osReqs64Bit: String,
     },
     data {}
 );
@@ -100,9 +133,30 @@ dip_type!(
 );
 
 dip_type!(
+    Launcher;
+    attr {
+        uid: String,
+    },
+    data {
+        #[serde(default)]
+        name: Vec<DiPName>,
+        filePath: String,
+        #[serde(default)]
+        parameters: Option<String>,
+        #[serde(default)]
+        requires64BitOS: String,
+        #[serde(default)]
+        trial: String,
+        #[serde(default)]
+        requiresMetal: String,
+    }
+);
+
+dip_type!(
     Runtime;
     attr {},
     data {
+        #[serde(default)]
         launcher: Vec<DiPLauncher>,
     }
 );
@@ -111,8 +165,40 @@ dip_type!(
     Touchup;
     attr {},
     data {
-        file_path: String,
+        filePath: String,
         parameters: String,
+        #[serde(default)]
+        updateParameters: String,
+        #[serde(default)]
+        repairParameters: String,
+    }
+);
+
+dip_type!(
+    Manifest;
+    attr {
+        version: String,
+    },
+    data {
+        buildMetaData: DiPBuildMetaData,
+        #[serde(rename = "contentIDs", default)]
+        contentIds: DiPContentIDs,
+        #[serde(default)]
+        gameTitles: DiPGameTitles,
+        #[serde(default)]
+        uninstall: DiPUninstall,
+        runtime: DiPRuntime,
+        touchup: DiPTouchup,
+        #[serde(default)]
+        installManifest: DiPInstallManifest,
+    }
+);
+
+dip_type!(
+    LegacyManifest;
+    attr {},
+    data {
+        executable: DiPTouchup,
     }
 );
 
@@ -128,104 +214,151 @@ fn remove_trailing_backslash(path: &str) -> &str {
     path.strip_suffix('\\').unwrap_or(path)
 }
 
+fn split_args(s: &str) -> Result<Vec<String>, ManifestError> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+
+    for ch in s.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ' ' if !in_quotes => {
+                if !current.is_empty() {
+                    args.push(current.clone());
+                    current.clear();
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+
+    if in_quotes {
+        return Err(ManifestError::Decode);
+    }
+
+    if !current.is_empty() {
+        args.push(current);
+    }
+
+    Ok(args)
+}
+
 impl DiPTouchup {
     pub fn path(&self) -> &str {
-        remove_leading_slash(&self.file_path)
+        remove_leading_slash(&self.filePath)
     }
 }
 
-dip_type!(
-    Manifest;
-    attr {
-        version: String,
-    },
-    data {
-        buildMetaData: DiPBuildMetaData,
-        runtime: DiPRuntime,
-        touchup: DiPTouchup,
-    }
-);
-
-dip_type!(
-    LegacyManifest;
-    attr {},
-    data {
-        executable: DiPTouchup,
-    }
-);
-
-/// https://www.reddit.com/r/rust/comments/11co87m/comment/ja4sy88
-fn bytes_to_string(bytes: Vec<u8>) -> Option<String> {
-    if let Ok(v) = String::from_utf8(bytes.clone()) {
-        return Some(v);
+impl DiPLauncher {
+    pub fn is_trial(&self) -> bool {
+        self.trial == "1" || self.trial.eq_ignore_ascii_case("true")
     }
 
-    let u16_bytes: Vec<u16> = bytes
-        .chunks_exact(2)
-        .into_iter()
-        .map(|a| u16::from_ne_bytes([a[0], a[1]]))
-        .collect();
-
-    if let Ok(v) = String::from_utf16(&u16_bytes) {
-        return Some(v);
+    pub fn display_name(&self, locale: &str) -> Option<&str> {
+        self.name
+            .iter()
+            .find(|n| n.locale == locale)
+            .or_else(|| self.name.iter().find(|n| n.locale == "en_US"))
+            .map(|n| n.value.as_str())
     }
-
-    None
 }
 
 impl DiPManifest {
-    pub async fn read(path: &PathBuf) -> Result<Self, ManifestError> {
+    pub async fn read(path: &Path) -> Result<Self, ManifestError> {
         let bytes = tokio::fs::read(path).await?;
         let string = bytes_to_string(bytes).ok_or(ManifestError::Decode)?;
 
         Ok(quick_xml::de::from_str(&string)?)
     }
 
-    pub fn execute_path(&self, trial: bool) -> Option<String> {
-        let launcher = self.runtime.launcher.iter().find(|l| l.trial == trial);
-        launcher.map(|l| l.file_path.clone())
+    pub fn version(&self) -> &str {
+        &self.buildMetaData.gameVersion.attr_version
     }
 
-    pub fn version(&self) -> Option<String> {
-        Some(self.buildMetaData.gameVersion.attr_version().clone())
+    pub fn locale(&self) -> &str {
+        self.gameTitles
+            .items
+            .iter()
+            .find(|t| t.locale == "en_US")
+            .map(|t| t.locale.as_str())
+            .or_else(|| self.gameTitles.items.first().map(|t| t.locale.as_str()))
+            .unwrap_or("en_US")
+    }
+
+    pub fn execute_path(&self, trial: bool) -> Option<&str> {
+        self.runtime
+            .launcher
+            .iter()
+            .find(|l| l.is_trial() == trial)
+            .map(|l| l.filePath.as_str())
+    }
+
+    fn collect_touchup_args(
+        &self,
+        install_path: &Path,
+        locale: &str,
+    ) -> Result<Vec<String>, ManifestError> {
+        let install_str = platform_path(
+            remove_trailing_backslash(install_path.to_str().ok_or(ManifestError::Decode)?)
+                .replace('/', "\\"),
+        )
+        .to_str()
+        .ok_or(ManifestError::Decode)?
+        .to_string();
+
+        let expanded = self
+            .touchup
+            .parameters
+            .replace("{locale}", locale)
+            .replace("{installLocation}", &install_str);
+
+        split_args(&expanded)
     }
 
     #[cfg(unix)]
-    pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError> {
-        use crate::{
-            core::launch::mx_linux_setup,
-            unix::{
-                fs::case_insensitive_path,
-                wine::{invalidate_mx_wine_registry, run_wine_command, CommandType},
-            },
+    pub async fn run_touchup(
+        &self,
+        install_path: &PathBuf,
+        wine_prefix_path: Option<PathBuf>,
+    ) -> Result<(), ManifestError> {
+        use crate::unix::{
+            fs::case_insensitive_path,
+            wine::{CommandType, invalidate_mx_wine_registry, run_wine_command},
         };
-
-        mx_linux_setup().await?;
 
         let install_path = PathBuf::from(remove_trailing_slash(
             install_path.to_str().ok_or(ManifestError::Decode)?,
         ));
-        let args = self.collect_touchup_args(&install_path)?;
+        let args = self.collect_touchup_args(&install_path, self.locale())?;
         let path = install_path.join(&self.touchup.path());
-        let path = case_insensitive_path(path);
-        run_wine_command(path, Some(args), None, true, CommandType::Run).await?;
-
+        let path = case_insensitive_path(path).to_string_lossy().to_string();
+        run_wine_command(
+            path.into(),
+            Some(args),
+            None,
+            true,
+            CommandType::Run,
+            &wine_prefix_path.unwrap(),
+        )
+        .await?;
         invalidate_mx_wine_registry().await;
         Ok(())
     }
 
     #[cfg(windows)]
-    pub async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError> {
+    pub async fn run_touchup(
+        &self,
+        install_path: &PathBuf,
+        _wine_prefix_path: Option<PathBuf>,
+    ) -> Result<(), ManifestError> {
         use crate::util::native::NativeError;
         use tokio::process::Command;
 
-        let args = self.collect_touchup_args(install_path)?;
-        let path = install_path.join(&self.touchup.path());
+        let args = self.collect_touchup_args(install_path, self.locale())?;
+        let path = install_path.join(self.touchup.path());
 
-        let mut binding = Command::new(path);
-        let child = binding.args(args);
+        let status = Command::new(&path).args(&args).spawn()?.wait().await?;
 
-        let status = child.spawn()?.wait().await?;
         if !status.success() {
             return Err(ManifestError::Native(NativeError::Command(
                 status.code().unwrap_or(0),
@@ -233,23 +366,5 @@ impl DiPManifest {
         }
 
         Ok(())
-    }
-
-    fn collect_touchup_args(&self, install_path: &PathBuf) -> Result<Vec<PathBuf>, ManifestError> {
-        let mut args = Vec::new();
-        for arg in self.touchup.parameters.split(" ") {
-            let arg = arg.replace("{locale}", "en_US").replace(
-                "\"{installLocation}\"",
-                platform_path(
-                    remove_trailing_backslash(install_path.to_str().ok_or(ManifestError::Decode)?)
-                        .replace("/", "\\"),
-                )
-                .to_str()
-                .ok_or(ManifestError::Decode)?,
-            );
-
-            args.push(PathBuf::from(arg));
-        }
-        Ok(args)
     }
 }

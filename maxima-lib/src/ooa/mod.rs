@@ -1,28 +1,21 @@
-use aes::cipher::block_padding::UnpadError;
-use aes::cipher::{
-    block_padding::Pkcs7, generic_array::GenericArray, BlockDecryptMut, BlockEncryptMut, KeyIvInit,
-};
+use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use chrono::{DateTime, Duration, Utc};
 use log::{debug, warn};
-use std::string::FromUtf8Error;
-use std::{
-    fs::create_dir_all,
-    io::{Read, Write},
-    path::PathBuf,
-};
-use tokio::fs::{self, File};
+use std::{fs::create_dir_all, path::PathBuf, string::FromUtf8Error, sync::LazyLock};
+use tokio::fs;
 
-use base64::{engine::general_purpose, DecodeError, Engine};
+use base64::{DecodeError, Engine, engine::general_purpose};
 
 use crate::core::{auth::hardware::HardwareInfo, endpoints::API_PROXY_NOVAFUSION_LICENSES};
 #[cfg(unix)]
 use crate::unix::fs::case_insensitive_path;
-use crate::util::native::{NativeError, SafeParent, SafeStr};
-use lazy_static::lazy_static;
+#[cfg(unix)]
+use crate::util::native::SafeStr;
+use crate::util::native::{NativeError, SafeParent};
 use quick_xml::DeError;
 use regex::Regex;
 use reqwest::header::ToStrError;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -33,12 +26,12 @@ pub const OOA_CRYPTO_KEY: [u8; 16] = [
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
-lazy_static! {
-    static ref EMAIL_PATTERN: Regex = Regex::new(
-        r"^([a-z0-9_+]([a-z0-9_+.]*[a-z0-9_+])?)@([a-z0-9]+([\-\.]{1}[a-z0-9]+)*\.[a-z]{2,6})"
+static EMAIL_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^([a-z0-9_+]([a-z0-9_+.]*[a-z0-9_+])?)@([a-z0-9]+([\-\.]{1}[a-z0-9]+)*\.[a-z]{2,6})",
     )
-    .unwrap();
-}
+    .expect("email regex should be valid")
+});
 
 const LICENSE_PATH: &str = "ProgramData/Electronic Arts/EA Services/License";
 
@@ -78,8 +71,6 @@ pub enum LicenseError {
     #[error(transparent)]
     ToStr(#[from] ToStrError),
     #[error(transparent)]
-    Unpad(#[from] UnpadError),
-    #[error(transparent)]
     Utf8(#[from] FromUtf8Error),
     #[error(transparent)]
     DeError(#[from] DeError),
@@ -96,6 +87,9 @@ pub enum LicenseError {
 
     #[error("license request failed: `{0}`")]
     Http(String),
+
+    #[error("xml parsing failed: `{0}`")]
+    SeError(#[from] quick_xml::se::SeError),
 }
 
 pub fn detect_ooa_state(game_path: PathBuf) -> OOAState {
@@ -151,18 +145,18 @@ pub async fn detect_ooa_version(game_path: PathBuf) -> Result<u32, LicenseError>
 
     if major >= 5 {
         // >=5.0.0
-        return Ok(4);
+        Ok(4)
     } else if major == 4 && (minor > 7 || (minor == 7 && patch >= 6)) {
         // >=4.7.6
-        return Ok(3);
+        Ok(3)
     } else if major == 4 && minor == 7 {
         // >=4.7.0
-        return Ok(2);
+        Ok(2)
     } else if major == 4 {
         // >=4.0.0
-        return Ok(1);
+        Ok(1)
     } else {
-        return Ok(0);
+        Ok(0)
     }
 }
 
@@ -172,8 +166,11 @@ pub enum LicenseAuth {
     Direct(String, String),
 }
 
-pub async fn needs_license_update(content_id: &str) -> Result<bool, LicenseError> {
-    let path = get_license_dir()?.join(format!("{}.dlf", content_id));
+pub async fn needs_license_update(
+    content_id: &str,
+    slug: Option<&str>,
+) -> Result<bool, LicenseError> {
+    let path = get_license_dir(slug)?.join(format!("{}.dlf", content_id));
     if !path.exists() {
         return Ok(true);
     }
@@ -200,6 +197,7 @@ pub async fn request_and_save_license(
     auth: &LicenseAuth,
     content_id: &str,
     mut game_path: PathBuf,
+    slug: Option<&str>,
 ) -> Result<(), LicenseError> {
     if game_path.is_file() {
         game_path = game_path.safe_parent()?.to_path_buf();
@@ -213,7 +211,7 @@ pub async fn request_and_save_license(
     let version = detect_ooa_version(game_path).await.unwrap_or(1);
     debug!("OOA version is {version}");
 
-    let hw_info = HardwareInfo::new(version);
+    let hw_info = HardwareInfo::new(version, slug);
     let license = request_license(
         content_id,
         &hw_info.generate_hardware_hash(),
@@ -222,7 +220,7 @@ pub async fn request_and_save_license(
         None,
     )
     .await?;
-    save_licenses(&license, state).await?;
+    save_licenses(&license, state, slug).await?;
 
     Ok(())
 }
@@ -266,9 +264,11 @@ pub async fn request_license(
         query.push(("requestType", request_type));
     }
 
+    let mut url = Url::parse(API_PROXY_NOVAFUSION_LICENSES).unwrap();
+    url.query_pairs_mut().extend_pairs(query.iter().copied());
+
     let res = Client::new()
-        .get(API_PROXY_NOVAFUSION_LICENSES)
-        .query(&query)
+        .get(url)
         .header("X-Requester-Id", "Origin Online Activation")
         .header("User-Agent", "EACTransaction")
         .send()
@@ -290,22 +290,19 @@ pub async fn request_license(
 }
 
 pub fn decrypt_license(data: &[u8]) -> Result<License, LicenseError> {
-    let key = GenericArray::from_slice(&OOA_CRYPTO_KEY);
-    let iv = GenericArray::from_slice(&[0u8; 16]);
-    let cipher = Aes128CbcDec::new(key, iv);
+    let iv = [0u8; 16];
+    let cipher = Aes128CbcDec::new((&OOA_CRYPTO_KEY).into(), (&iv).into());
 
-    let decrypted_data = cipher.decrypt_padded_vec_mut::<Pkcs7>(data)?;
+    let decrypted_data = cipher.decrypt_padded_vec::<Pkcs7>(data).unwrap();
     let data_str = String::from_utf8(decrypted_data)?;
 
     Ok(quick_xml::de::from_str(&data_str)?)
 }
 
 pub fn encrypt_license(data: &str) -> Result<Vec<u8>, LicenseError> {
-    let key = GenericArray::from_slice(&OOA_CRYPTO_KEY);
-    let iv = GenericArray::from_slice(&[0u8; 16]);
-
-    let cipher = Aes128CbcEnc::new(key, iv);
-    Ok(cipher.encrypt_padded_vec_mut::<Pkcs7>(data.as_bytes()))
+    let iv = [0u8; 16];
+    let cipher = Aes128CbcEnc::new((&OOA_CRYPTO_KEY).into(), (&iv).into());
+    Ok(cipher.encrypt_padded_vec::<Pkcs7>(data.as_bytes()))
 }
 
 pub async fn save_license(
@@ -317,7 +314,9 @@ pub async fn save_license(
     data.push_str(quick_xml::se::to_string(license)?.as_str());
 
     if !data.contains("<GameToken>") {
-        data.remove_matches("<GameToken/>");
+        // replace unstable remove_matches (when most of the devs seem to think that it's stable since 2024 ??) w/ regex
+        let re = Regex::new(r#"<GameToken/>"#).unwrap();
+        data = re.replace_all(&data, "").to_string();
     }
 
     let encrypted_data = encrypt_license(&data)?;
@@ -337,19 +336,23 @@ pub async fn save_license(
     Ok(())
 }
 
-pub async fn save_licenses(license: &License, state: OOAState) -> Result<(), LicenseError> {
-    let path = get_license_dir()?;
+pub async fn save_licenses(
+    license: &License,
+    state: OOAState,
+    slug: Option<&str>,
+) -> Result<(), LicenseError> {
+    let path = get_license_dir(slug)?;
 
     debug!("Saving the license {license:#?}");
     save_license(
-        &license,
+        license,
         state,
         path.join(format!("{}.dlf", license.content_id)),
     )
     .await?;
 
     save_license(
-        &license,
+        license,
         state,
         path.join(format!("{}_cached.dlf", license.content_id)),
     )
@@ -359,19 +362,19 @@ pub async fn save_licenses(license: &License, state: OOAState) -> Result<(), Lic
 }
 
 #[cfg(windows)]
-pub fn get_license_dir() -> Result<PathBuf, NativeError> {
-    let path = format!("C:/{}", LICENSE_PATH.to_string());
+pub fn get_license_dir(_slug: Option<&str>) -> Result<PathBuf, NativeError> {
+    let path = format!("C:/{}", LICENSE_PATH);
     create_dir_all(&path)?;
     Ok(PathBuf::from(path))
 }
 
 #[cfg(unix)]
-pub fn get_license_dir() -> Result<PathBuf, NativeError> {
+pub fn get_license_dir(slug: Option<&str>) -> Result<PathBuf, NativeError> {
     use crate::unix::wine::wine_prefix_dir;
 
     let path = format!(
         "{}/drive_c/{}",
-        wine_prefix_dir()?.safe_str()?,
+        wine_prefix_dir(slug.unwrap()).unwrap().safe_str()?,
         LICENSE_PATH.to_string()
     );
     create_dir_all(&path)?;

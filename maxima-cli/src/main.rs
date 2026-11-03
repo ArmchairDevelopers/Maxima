@@ -1,12 +1,18 @@
 use clap::{Parser, Subcommand};
+use maxima::content::manager::ProgressCallback;
+use maxima::core::manifest::handle_touchup_request;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use inquire::{Select, Text};
-use lazy_static::lazy_static;
 use log::{debug, error, info, warn};
 use regex::Regex;
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+    time::Instant,
+};
 
 #[cfg(windows)]
 use is_elevated::is_elevated;
@@ -18,37 +24,30 @@ use maxima::{
 };
 
 use maxima::{
-    content::{
-        downloader::ZipDownloader,
-        manager::{QueuedGame, QueuedGameBuilder},
-        ContentService,
-    },
+    content::{ContentService, downloader::ZipDownloader, manager::QueuedGameBuilder},
     core::{
+        LockedMaxima, Maxima, MaximaEvent, MaximaOptionsBuilder,
         auth::{
-            context::AuthContext,
-            login::{begin_oauth_login_flow, manual_login},
-            nucleus_auth_exchange, nucleus_token_exchange, TokenResponse,
+            TokenResponse, context::AuthContext, login::begin_oauth_login_flow,
+            nucleus_auth_exchange, nucleus_token_exchange,
         },
         clients::JUNO_PC_CLIENT_ID,
         cloudsync::CloudSyncLockMode,
         launch::{self, LaunchMode, LaunchOptions},
         library::OwnedTitle,
-        manifest::{self, MANIFEST_RELATIVE_PATH},
         service_layer::{
+            SERVICE_REQUEST_GETBASICPLAYER, SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
             ServiceGetBasicPlayerRequestBuilder, ServiceGetLegacyCatalogDefsRequestBuilder,
-            ServiceLegacyOffer, ServicePlayer, SERVICE_REQUEST_GETBASICPLAYER,
-            SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
+            ServiceLegacyOffer, ServicePlayer,
         },
-        LockedMaxima, Maxima, MaximaEvent, MaximaOptionsBuilder,
     },
     ooa,
     rtm::client::BasicPresence,
     util::{log::init_logger, native::take_foreground_focus, registry::check_registry_validity},
 };
 
-lazy_static! {
-    static ref MANUAL_LOGIN_PATTERN: Regex = Regex::new(r"^(.*):(.*)$").unwrap();
-}
+static MANUAL_LOGIN_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*):(.*)$").expect("manual login regex should be valid"));
 
 #[derive(Subcommand, Debug)]
 enum Mode {
@@ -70,6 +69,7 @@ enum Mode {
     ListGames,
     LocateGame {
         path: String,
+        slug: String,
     },
     CloudSync {
         game_slug: String,
@@ -119,18 +119,16 @@ struct Args {
     #[command(subcommand)]
     mode: Option<Mode>,
 
-    #[arg(long)]
-    #[clap(global = true)]
+    #[arg(long, global = true)]
     login: Option<String>,
 }
 
 #[tokio::main]
 async fn main() {
-    let result = startup().await;
-
-    if let Some(e) = result.err() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    if let Err(e) = startup().await {
         match std::env::var("RUST_BACKTRACE") {
-            Ok(_) => error!("{}:\n{}", e, e.backtrace().to_string()),
+            Ok(_) => error!("{}:\n{}", e, e.backtrace()),
             Err(_) => error!("{}: {}", e, e.root_cause()),
         }
     }
@@ -175,21 +173,7 @@ pub async fn login_flow(login_override: Option<String>) -> Result<TokenResponse>
     let mut auth_context = AuthContext::new()?;
 
     if let Some(access_token) = &login_override {
-        let access_token = if let Some(captures) = MANUAL_LOGIN_PATTERN.captures(&access_token) {
-            let persona = &captures[1];
-            let password = &captures[2];
-
-            let login_result = manual_login(persona, password).await;
-            if login_result.is_err() {
-                bail!("Login failed: {}", login_result.err().unwrap().to_string());
-            }
-
-            login_result.unwrap()
-        } else {
-            access_token.to_owned()
-        };
-
-        auth_context.set_access_token(&access_token);
+        auth_context.set_access_token(access_token);
         let code = nucleus_auth_exchange(&auth_context, JUNO_PC_CLIENT_ID, "code").await?;
         auth_context.set_code(&code);
     } else {
@@ -204,12 +188,8 @@ pub async fn login_flow(login_override: Option<String>) -> Result<TokenResponse>
         info!("Received login...");
     }
 
-    let token_res = nucleus_token_exchange(&auth_context).await;
-    if token_res.is_err() {
-        bail!("Login failed: {}", token_res.err().unwrap().to_string());
-    }
-
-    Ok(token_res?)
+    let token_res = nucleus_token_exchange(&auth_context).await?;
+    Ok(token_res)
 }
 
 async fn startup() -> Result<()> {
@@ -282,26 +262,27 @@ async fn startup() -> Result<()> {
             let offer_id = if login.is_none() {
                 let mut maxima = maxima_arc.lock().await;
                 let offer = maxima.mut_library().game_by_base_slug(&slug).await;
-                // TODO: ideally this function should return an Error type, but this frontend makes that complicated
-                if let Err(err) = offer {
-                    bail!("Error fetching offer for slug `{}`: {}", slug, err);
-                } else {
-                    let offer = offer.unwrap();
-                    // TODO: could do a match here as well, same problem as above
-                    if offer.is_some() {
-                        offer.unwrap().offer_id().to_owned()
-                    } else {
-                        bail!("No owned offer found for '{}'", slug);
-                    }
+                match offer {
+                    Ok(Some(offer)) => offer.offer_id().to_owned(),
+                    Ok(None) => bail!("No owned offer found for '{}'", slug),
+                    Err(err) => bail!("Error fetching offer for slug `{}`: {}", slug, err),
                 }
             } else {
-                slug
+                slug.clone()
             };
 
-            start_game(&offer_id, game_path, game_args, login, maxima_arc.clone()).await
+            start_game(
+                &offer_id,
+                &slug,
+                game_path,
+                game_args,
+                login,
+                maxima_arc.clone(),
+            )
+            .await
         }
         Mode::ListGames => list_games(maxima_arc.clone()).await,
-        Mode::LocateGame { path } => locate_game(maxima_arc.clone(), &path).await,
+        Mode::LocateGame { path, slug } => locate_game(maxima_arc.clone(), &path, &slug).await,
         Mode::CloudSync { game_slug, write } => {
             do_cloud_sync(maxima_arc.clone(), &game_slug, write).await
         }
@@ -355,83 +336,79 @@ async fn run_interactive(maxima_arc: LockedMaxima) -> Result<()> {
 }
 
 async fn interactive_start_game(maxima_arc: LockedMaxima) -> Result<()> {
-    let offer_id = {
-        let mut maxima = maxima_arc.lock().await;
+    let game = select_owned_game(
+        maxima_arc.clone(),
+        "What game would you like to play?",
+        Some(true),
+    )
+    .await?;
 
-        let mut owned_games = Vec::new();
-        for game in maxima.mut_library().games().await? {
-            if !game.base_offer().is_installed().await {
-                continue;
-            }
-
-            owned_games.push(game);
-        }
-
-        let owned_games_strs = owned_games
-            .iter()
-            .map(|g| g.name())
-            .collect::<Vec<String>>();
-
-        let name = Select::new("What game would you like to play?", owned_games_strs).prompt()?;
-        let game: &OwnedTitle = owned_games.iter().find(|g| g.name() == name).unwrap();
-        game.base_offer().offer_id().to_owned()
-    };
-
-    start_game(&offer_id, None, Vec::new(), None, maxima_arc.clone()).await?;
+    let offer_id = game.base_offer().offer_id().clone();
+    let slug = game.base_offer().slug().clone();
+    start_game(&offer_id, &slug, None, Vec::new(), None, maxima_arc.clone()).await?;
 
     Ok(())
 }
 
 async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
+    let game = select_owned_game(
+        maxima_arc.clone(),
+        "What game would you like to install?",
+        Some(false),
+    )
+    .await?;
     let mut maxima = maxima_arc.lock().await;
 
-    let offer_id = {
-        let mut owned_games = Vec::new();
-        for game in maxima.mut_library().games().await? {
-            if game.base_offer().is_installed().await {
-                continue;
-            }
-
-            owned_games.push(game);
-        }
-
-        let owned_games_strs = owned_games
-            .iter()
-            .map(|g| g.name())
-            .collect::<Vec<String>>();
-
-        let name =
-            Select::new("What game would you like to install?", owned_games_strs).prompt()?;
-        let game = owned_games.iter().find(|g| g.name() == name).unwrap();
-        game.base_offer().offer_id().to_owned()
-    };
+    let offer_id = game.base_offer().offer_id().clone();
+    let slug = game.base_offer().slug().clone();
 
     let builds = maxima
         .content_manager()
         .service()
         .available_builds(&offer_id)
         .await?;
-    let build = builds.live_build();
-    if build.is_none() {
-        bail!("Couldn't find a suitable game build");
-    }
 
-    let build = build.unwrap();
-    info!("Installing game build {}", build.to_string());
+    let Some(build) = builds.live_build() else {
+        bail!("Couldn't find a suitable game build");
+    };
+    info!("Installing game build {}", build);
 
     let path = PathBuf::from(
-        Text::new("Where would you like to install the game? (must be an absolute path)")
-            .prompt()?,
+        tokio::task::spawn_blocking(|| {
+            Text::new("Where would you like to install the game? (must be an absolute path)")
+                .prompt()
+        })
+        .await??,
     );
     if !path.is_absolute() {
         error!("Path {:?} is not absolute.", path);
         return Ok(());
     }
 
+    #[cfg(unix)]
+    let wine_prefix = {
+        let input = tokio::task::spawn_blocking(|| {
+            Text::new("Where do you want to store the Wine prefix? (must be an absolute path)")
+                .prompt()
+        })
+        .await??;
+        let p = PathBuf::from(input);
+        if !p.is_absolute() {
+            error!("Wine prefix {:?} is not absolute.", p);
+            return Ok(());
+        }
+        Some(p)
+    };
+
+    #[cfg(not(unix))]
+    let wine_prefix = None;
+
     let game = QueuedGameBuilder::default()
         .offer_id(offer_id)
         .build_id(build.build_id().to_owned())
         .path(path.clone())
+        .slug(slug)
+        .wine_prefix(wine_prefix)
         .build()?;
 
     let start_time = Instant::now();
@@ -439,33 +416,47 @@ async fn interactive_install_game(maxima_arc: LockedMaxima) -> Result<()> {
 
     drop(maxima);
 
-    loop {
-        let mut maxima = maxima_arc.lock().await;
+    const IDLE_TICK_LIMIT: usize = 5;
+    let mut idle_ticks = 0usize;
+    let mut saw_downloader = false;
 
-        for event in maxima.consume_pending_events() {
-            match event {
-                MaximaEvent::ReceivedLSXRequest(_pid, _request) => (),
-                _ => {}
+    loop {
+        {
+            let mut maxima = maxima_arc.lock().await;
+
+            for event in maxima.consume_pending_events() {
+                let MaximaEvent::ReceivedLSXRequest(_, _) = event else {
+                    continue;
+                };
+                debug!("Received LSX request event");
+            }
+
+            maxima.update().await;
+
+            if let Some(downloader) = maxima.content_manager().current() {
+                saw_downloader = true;
+                idle_ticks = 0;
+                info!(
+                    "Downloading: {:.1}%/100%, {} bytes out of {}",
+                    downloader.percentage_done(),
+                    downloader.completed_bytes(),
+                    downloader.bytes_total()
+                );
+            } else if saw_downloader {
+                break;
+            } else {
+                idle_ticks += 1;
+                if idle_ticks >= IDLE_TICK_LIMIT {
+                    bail!("Installer produced no download activity");
+                }
             }
         }
-
-        maxima.update().await;
-
-        if let Some(downloader) = maxima.content_manager().current() {
-            info!("Downloading: {}%/100%", downloader.percentage_done());
-        } else {
-            break;
-        }
-
-        drop(maxima);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 
-    let end_time = Instant::now();
-    let elapsed_time = end_time - start_time;
-
+    let elapsed_time = Instant::now() - start_time;
     info!(
-        "Download took {}.{}",
+        "Download took {}.{:03}s",
         elapsed_time.as_secs(),
         elapsed_time.subsec_millis()
     );
@@ -483,21 +474,18 @@ async fn download_specific_file(
 
     let content_service = ContentService::new(maxima.auth_storage().clone());
     let builds = content_service.available_builds(offer).await?;
-    let build = builds.build(build_id);
-    if build.is_none() {
+    let Some(build) = builds.builds.iter().find(|b| b.build_id() == build_id) else {
         bail!("Couldn't find the game build {}", build_id);
-    }
-
-    let build = build.unwrap();
-    info!("Downloading file from game build {}", build.to_string());
+    };
+    info!("Downloading file from game build {}", build);
 
     let url = content_service
-        .download_url(offer, Some(&build.build_id()))
+        .download_url(offer, Some(build.build_id()))
         .await?;
 
     debug!("URL: {}", url.url());
 
-    let downloader = ZipDownloader::new("test-game", &url.url(), "C:/DownloadTest").await?;
+    let downloader = ZipDownloader::new(url.url()).await?;
     let num_of_entries = downloader.manifest().entries().len();
     info!("Entries: {}", num_of_entries);
 
@@ -510,45 +498,69 @@ async fn download_specific_file(
         bail!("Couldn't find the file {}", file);
     }
 
+    let completed_bytes = Arc::new(AtomicUsize::new(0));
+    let on_progress: ProgressCallback = Box::new(move |bytes| {
+        completed_bytes.fetch_add(bytes, Ordering::SeqCst);
+    });
     let ele = entry.unwrap();
-    downloader.download_single_file(ele, None).await.unwrap();
+    let output_dir = std::env::current_dir()?.join("downloads");
+    downloader
+        .download_single_file(ele, &output_dir, on_progress)
+        .await?;
 
-    info!(
-        "Downloaded file {} from game build {}",
-        file,
-        build.to_string()
-    );
+    info!("Downloaded file {} from game build {}", file, build);
     Ok(())
 }
 
-async fn generate_download_links(maxima_arc: LockedMaxima) -> Result<()> {
+async fn select_owned_game(
+    maxima_arc: LockedMaxima,
+    prompt: &str,
+    installed: Option<bool>,
+) -> Result<OwnedTitle> {
     let mut maxima = maxima_arc.lock().await;
+    let mut games = Vec::new();
+    for game in maxima.mut_library().games().await? {
+        if let Some(installed) = installed {
+            if game.base_offer().is_installed().await != installed {
+                continue;
+            }
+        }
+        games.push(game.clone());
+    }
+
+    let names = games
+        .iter()
+        .map(|game| game.name())
+        .collect::<Vec<String>>();
+    let name = Select::new(prompt, names).prompt()?;
+
+    Ok(games
+        .into_iter()
+        .find(|game| game.name() == name)
+        .expect("selected game should exist"))
+}
+
+async fn generate_download_links(maxima_arc: LockedMaxima) -> Result<()> {
+    let game = select_owned_game(
+        maxima_arc.clone(),
+        "What game would you like to list builds for?",
+        None,
+    )
+    .await?;
+    let maxima = maxima_arc.lock().await;
 
     let content_service = ContentService::new(maxima.auth_storage().clone());
-
-    let owned_games = maxima.mut_library().games().await?;
-    let owned_games_strs = owned_games
-        .iter()
-        .map(|g| g.name())
-        .collect::<Vec<String>>();
-
-    let name = Select::new(
-        "What game would you like to list builds for?",
-        owned_games_strs,
-    )
-    .prompt()?;
-    let game = owned_games.iter().find(|g| g.name() == name).unwrap();
 
     info!("Working...");
 
     let builds = content_service
-        .available_builds(&game.base_offer().offer_id())
+        .available_builds(game.base_offer().offer_id())
         .await?;
 
     let mut strs = String::new();
     for build in builds.builds {
         let url = content_service
-            .download_url(&game.base_offer().offer_id(), Some(&build.build_id()))
+            .download_url(game.base_offer().offer_id(), Some(build.build_id()))
             .await;
         if url.is_err() {
             continue;
@@ -609,12 +621,7 @@ async fn juno_token_refresh(maxima_arc: LockedMaxima) -> Result<()> {
         bail!("Login failed!");
     }
 
-    let token_res = nucleus_token_exchange(&context).await;
-    if token_res.is_err() {
-        bail!("Login failed: {}", token_res.err().unwrap().to_string());
-    }
-
-    let token_res = token_res.unwrap();
+    let token_res = nucleus_token_exchange(&context).await?;
     info!("Access Token: {}", token_res.access_token());
     info!("Refresh Token: {:?}", token_res.refresh_token());
     info!("Token Type: {}", token_res.token_type());
@@ -622,7 +629,7 @@ async fn juno_token_refresh(maxima_arc: LockedMaxima) -> Result<()> {
 }
 
 async fn read_license_file(content_id: &str) -> Result<()> {
-    let path = ooa::get_license_dir()?.join(format!("{}.dlf", content_id));
+    let path = ooa::get_license_dir(None)?.join(format!("{}.dlf", content_id));
     let mut data = tokio::fs::read(path).await?;
     data.drain(0..65); // Signature
 
@@ -653,7 +660,7 @@ async fn get_user_by_id(maxima_arc: LockedMaxima, user_id: &str) -> Result<()> {
     let player: ServicePlayer = maxima
         .service_layer()
         .request(
-            SERVICE_REQUEST_GETBASICPLAYER,
+            &SERVICE_REQUEST_GETBASICPLAYER,
             ServiceGetBasicPlayerRequestBuilder::default()
                 .pd(user_id.to_string())
                 .build()?,
@@ -661,61 +668,54 @@ async fn get_user_by_id(maxima_arc: LockedMaxima, user_id: &str) -> Result<()> {
         .await?;
 
     info!("Name: {}", player.display_name());
-
     dbg!(player);
     Ok(())
 }
 
-async fn get_game_by_slug(maxima_arc: LockedMaxima, slug: &str) -> Result<()> {
-    let maxima = maxima_arc.lock().await;
-
-    // match maxima.owned_game_by_slug(slug).await {
-    //     Ok(game) => info!("Game: {}", game.id()),
-    //     Err(err) => error!("{}", err),
-    // };
-
+async fn get_game_by_slug(_maxima_arc: LockedMaxima, _slug: &str) -> Result<()> {
+    // TODO: implement
     Ok(())
 }
 
 async fn test_rtm_connection(maxima_arc: LockedMaxima) -> Result<()> {
-    let mut maxima = maxima_arc.lock().await;
-    let friends = maxima.friends(0).await?;
+    let friends = {
+        let mut maxima = maxima_arc.lock().await;
+        let friends = maxima.friends(0).await?;
 
-    let rtm = maxima.rtm();
-    rtm.login().await?;
-    rtm.set_presence(BasicPresence::Online, "Test", "Origin.OFR.50.0002148")
-        .await?;
+        let rtm = maxima.rtm();
+        rtm.login().await?;
+        rtm.set_presence(BasicPresence::Online, "Test", "Origin.OFR.50.0002148")
+            .await?;
 
-    let players: Vec<String> = friends.iter().map(|f| f.id().to_owned()).collect();
-    info!("Subscribed to {} players", players.len());
+        let players: Vec<String> = friends.iter().map(|f| f.id().to_owned()).collect();
+        info!("Subscribed to {} players", players.len());
 
-    rtm.subscribe(&players).await?;
-    drop(maxima);
+        rtm.subscribe_all().await?;
+
+        friends
+    };
 
     loop {
-        let mut maxima = maxima_arc.lock().await;
-        maxima.rtm().heartbeat().await?;
-
         {
+            let mut maxima = maxima_arc.lock().await;
+            maxima.rtm().heartbeat().await?;
             let store = maxima.rtm().presence_store().lock().await;
-            for entry in store.iter() {
+            for (id, presence) in store.iter() {
+                let name = friends
+                    .iter()
+                    .find(|x| *x.id() == *id)
+                    .map(|f| f.display_name())
+                    .map_or("unknown", |v| v);
                 info!(
                     "{}/{} is {:?}: In {}",
-                    friends
-                        .iter()
-                        .find(|x| x.id().to_owned() == *entry.0)
-                        .unwrap()
-                        .display_name(),
-                    entry.0,
-                    entry.1.basic(),
-                    entry.1.status()
+                    name,
+                    id,
+                    presence.basic(),
+                    presence.status()
                 );
             }
         }
-
-        drop(maxima);
-
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
 }
 
@@ -724,7 +724,7 @@ async fn get_legacy_catalog_def(maxima_arc: LockedMaxima, offer_id: &str) -> Res
     let defs: Vec<ServiceLegacyOffer> = maxima
         .service_layer()
         .request(
-            SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
+            &SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
             ServiceGetLegacyCatalogDefsRequestBuilder::default()
                 .offer_ids(vec![offer_id.to_owned()])
                 .locale(maxima.locale().clone())
@@ -768,10 +768,9 @@ async fn list_games(maxima_arc: LockedMaxima) -> Result<()> {
     Ok(())
 }
 
-async fn locate_game(maxima_arc: LockedMaxima, path: &str) -> Result<()> {
-    let path = PathBuf::from(path);
-    let manifest = manifest::read(path.join(MANIFEST_RELATIVE_PATH)).await?;
-    manifest.run_touchup(&path).await?;
+async fn locate_game(_maxima_arc: LockedMaxima, install_path: &str, slug: &str) -> Result<()> {
+    let path: PathBuf = PathBuf::from(install_path);
+    handle_touchup_request(path, None, slug).await?;
     info!("Installed!");
     Ok(())
 }
@@ -809,6 +808,7 @@ async fn do_cloud_sync(maxima_arc: LockedMaxima, game_slug: &str, write: bool) -
 
 async fn start_game(
     offer_id: &str,
+    _slug: &str,
     game_path_override: Option<String>,
     game_args: Vec<String>,
     login: Option<String>,
@@ -825,7 +825,7 @@ async fn start_game(
             let players: Vec<String> = friends.iter().map(|f| f.id().to_owned()).collect();
             info!("Subscribed to {} players", players.len());
 
-            maxima.rtm().subscribe(&players).await?;
+            maxima.rtm().subscribe_all().await?;
         }
     }
 
@@ -855,21 +855,20 @@ async fn start_game(
     }
 
     loop {
-        let mut maxima = maxima_arc.lock().await;
+        {
+            let mut maxima = maxima_arc.lock().await;
+            for event in maxima.consume_pending_events() {
+                let MaximaEvent::ReceivedLSXRequest(_, _) = event else {
+                    continue;
+                };
+                debug!("Received LSX request event");
+            }
 
-        for event in maxima.consume_pending_events() {
-            match event {
-                MaximaEvent::ReceivedLSXRequest(_pid, _request) => (),
-                _ => {}
+            maxima.update().await;
+            if maxima.playing().is_none() {
+                break;
             }
         }
-
-        maxima.update().await;
-        if maxima.playing().is_none() {
-            break;
-        }
-
-        drop(maxima);
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 

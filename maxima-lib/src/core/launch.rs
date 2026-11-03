@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose, Engine};
+use base64::{Engine, engine::general_purpose};
 use derive_getters::Getters;
 use log::{error, info};
 use std::{env, fmt::Display, path::PathBuf, sync::Arc};
@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     core::{
+        Maxima,
         auth::{
             context::AuthContext,
             nucleus_auth_exchange,
@@ -19,9 +20,8 @@ use crate::{
         cloudsync::{CloudSyncError, CloudSyncLockMode},
         library::{LibraryError, OwnedOffer},
         service_layer::ServiceLayerError,
-        Maxima,
     },
-    ooa::{needs_license_update, request_and_save_license, LicenseAuth, LicenseError},
+    ooa::{LicenseAuth, LicenseError, needs_license_update, request_and_save_license},
     util::{
         native::{NativeError, SafeParent, SafeStr},
         registry::bootstrap_path,
@@ -67,9 +67,7 @@ pub enum LaunchError {
     NotInstalled(String),
     #[error("bootstrap was not found! Please re-install maxima")]
     BootstrapMissing,
-    #[error(
-        "content ID (`{0}`) was specified as an offer ID when launching in OnlineOffline mode"
-    )]
+    #[error("content ID (`{0}`) was specified as an offer ID when launching in OnlineOffline mode")]
     ContentIdAsOfferId(String),
 }
 
@@ -102,10 +100,7 @@ pub enum LaunchMode {
 impl LaunchMode {
     // What an awful name
     pub fn is_online_offline(&self) -> bool {
-        match self {
-            LaunchMode::OnlineOffline(_, _, _) => true,
-            _ => false,
-        }
+        matches!(self, LaunchMode::OnlineOffline(_, _, _))
     }
 }
 
@@ -114,6 +109,7 @@ pub struct ActiveGameContext {
     launch_id: String,
     game_path: String,
     content_id: String,
+    slug: Option<String>,
     offer: Option<OwnedOffer>,
     mode: LaunchMode,
     injections: Vec<LibraryInjection>,
@@ -123,6 +119,10 @@ pub struct ActiveGameContext {
 }
 
 impl ActiveGameContext {
+    pub fn current_offer(&self) -> Option<OwnedOffer> {
+        self.offer.clone()
+    }
+
     pub fn new(
         launch_id: &str,
         game_path: &str,
@@ -131,11 +131,13 @@ impl ActiveGameContext {
         offer: Option<OwnedOffer>,
         mode: LaunchMode,
         process: Child,
+        slug: Option<String>,
     ) -> Self {
         Self {
             launch_id: launch_id.to_owned(),
             game_path: game_path.to_owned(),
             content_id: content_id.to_owned(),
+            slug,
             offer,
             mode,
             injections: Vec::new(),
@@ -158,6 +160,7 @@ impl ActiveGameContext {
 pub struct BootstrapLaunchArgs {
     pub path: String,
     pub args: Vec<String>,
+    pub slug: String,
 }
 
 impl Display for LaunchMode {
@@ -227,13 +230,17 @@ pub async fn start_game(
     };
 
     let dir = path.safe_parent()?.safe_str()?;
-    #[cfg(unix)]
-    let path = case_insensitive_path(path.clone());
     let path = path.safe_str()?;
     info!("Game path: {}", path);
 
+    let slug = if let LaunchMode::Online(ref _offer_id) = mode {
+        offer.as_ref().map(|o| o.slug().to_owned())
+    } else {
+        None
+    };
+
     #[cfg(unix)]
-    mx_linux_setup().await?;
+    mx_linux_setup(slug.as_deref().unwrap()).await?;
 
     match mode {
         LaunchMode::Offline(_) => {}
@@ -241,13 +248,19 @@ pub async fn start_game(
             let auth = LicenseAuth::AccessToken(maxima.access_token().await?);
 
             let offer = offer.as_ref().unwrap();
-            if needs_license_update(&content_id).await? {
+            if needs_license_update(&content_id, slug.as_deref()).await? {
                 info!(
                     "Requesting new game license for {}...",
                     offer.offer().display_name()
                 );
 
-                request_and_save_license(&auth, &content_id, path.to_owned().into()).await?;
+                request_and_save_license(
+                    &auth,
+                    &content_id,
+                    path.to_owned().into(),
+                    slug.as_deref(),
+                )
+                .await?;
             } else {
                 info!("Existing game license is still valid, not updating");
             }
@@ -278,8 +291,14 @@ pub async fn start_game(
         LaunchMode::OnlineOffline(_, ref persona, ref password) => {
             let auth = LicenseAuth::Direct(persona.to_owned(), password.to_owned());
 
-            if needs_license_update(&content_id).await? {
-                request_and_save_license(&auth, &content_id, path.to_owned().into()).await?;
+            if needs_license_update(&content_id, slug.as_deref()).await? {
+                request_and_save_license(
+                    &auth,
+                    &content_id,
+                    path.to_owned().into(),
+                    slug.as_deref(),
+                )
+                .await?;
             } else {
                 info!("Existing game license is still valid, not updating");
             }
@@ -303,6 +322,7 @@ pub async fn start_game(
     let bootstrap_args = BootstrapLaunchArgs {
         path: path.to_string(),
         args: game_args,
+        slug: slug.clone().unwrap_or_default(),
     };
 
     let b64 = general_purpose::STANDARD.encode(serde_json::to_string(&bootstrap_args)?);
@@ -313,14 +333,14 @@ pub async fn start_game(
 
     child
         .current_dir(PathBuf::from(path).safe_parent()?)
-        .env("MXLaunchId", launch_id.to_owned())
+        .env("MXLaunchId", &launch_id)
         .env("EAAuthCode", "unavailable")
         .env("EAEgsProxyIpcPort", "0")
         .env("EAEntitlementSource", "EA")
         .env("EAExternalSource", "EA")
         .env("EAFreeTrialGame", "false")
         .env("EAGameLocale", maxima.locale.full_str())
-        .env("EAGenericAuthToken", access_token.to_owned())
+        .env("EAGenericAuthToken", &access_token)
         .env("EALaunchCode", "unavailable")
         .env("EALaunchOwner", "EA")
         .env(
@@ -344,7 +364,7 @@ pub async fn start_game(
         .env("EAOnErrorExitRetCode", "1");
 
     match mode {
-        LaunchMode::Offline(_) => todo!(),
+        LaunchMode::Offline(_) => return Err(LaunchError::Offline),
         LaunchMode::Online(ref offer_id) => {
             let short_token = request_opaque_ooa_token(&access_token).await?;
 
@@ -363,16 +383,17 @@ pub async fn start_game(
         }
     };
 
-    let child = child.spawn().expect("Failed to start child");
+    let child = child.spawn().map_err(|e| LaunchError::Native(e.into()))?;
 
     maxima.playing = Some(ActiveGameContext::new(
         &launch_id,
-        dir,
+        &dir,
         options.cloud_saves,
         &content_id,
         offer,
         mode,
         child,
+        slug,
     ));
 
     Ok(())
@@ -380,7 +401,7 @@ pub async fn start_game(
 
 async fn request_opaque_ooa_token(access_token: &str) -> Result<String, AuthError> {
     let mut context = AuthContext::new()?;
-    context.set_access_token(&access_token);
+    context.set_access_token(access_token);
     context.set_token_format("OPAQUE");
     context.set_expires_in(550);
 
@@ -399,19 +420,17 @@ async fn request_opaque_ooa_token(access_token: &str) -> Result<String, AuthErro
 }
 
 #[cfg(unix)]
-pub async fn mx_linux_setup() -> Result<(), NativeError> {
+pub async fn mx_linux_setup(slug: &str) -> Result<(), NativeError> {
     use crate::unix::wine::{
-        check_runtime_validity, check_wine_validity, get_lutris_runtimes, install_runtime,
-        install_wine, setup_wine_registry,
+        check_runtime_validity, get_lutris_runtimes, install_runtime, setup_wine_registry,
+        wine_prefix_dir,
     };
 
+    std::fs::create_dir_all(wine_prefix_dir(slug).unwrap())?;
     info!("Verifying wine dependencies...");
 
     let skip = std::env::var("MAXIMA_DISABLE_WINE_VERIFICATION").is_ok();
     if !skip {
-        if !check_wine_validity().await? {
-            install_wine().await?;
-        }
         let runtimes = get_lutris_runtimes().await?;
         if !check_runtime_validity("eac_runtime", &runtimes).await? {
             install_runtime("eac_runtime", &runtimes).await?;
@@ -421,8 +440,7 @@ pub async fn mx_linux_setup() -> Result<(), NativeError> {
         }
     }
 
-    setup_wine_registry().await?;
-
+    setup_wine_registry(slug).await?;
     Ok(())
 }
 

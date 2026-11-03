@@ -5,18 +5,17 @@ use std::{
     fmt::Display,
     fs,
     path::PathBuf,
-    sync::{
-        mpsc::{Receiver, Sender},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
+};
+use tokio::sync::mpsc::{
+    UnboundedReceiver, UnboundedSender, error::TryRecvError, unbounded_channel,
 };
 use tokio::{fs::File, io};
 
-use core::slice::SlicePattern;
 use log::{debug, error, info};
 
-use image::io::Reader as ImageReader;
-use maxima::util::native::{maxima_dir, NativeError, SafeStr};
+use image::ImageReader;
+use maxima::util::native::{NativeError, SafeStr, maxima_dir};
 
 #[derive(Clone, PartialEq, Eq, Hash, std::fmt::Debug)]
 pub enum UIImageType {
@@ -43,7 +42,7 @@ impl Display for UIImageType {
 
 pub struct UIImageCache {
     cache: Arc<Mutex<HashMap<UIImageType, Option<TextureHandle>>>>, // none represents loading, lack of represents untouched
-    commander: Sender<UIImageCacheLoaderCommand>,
+    commander: UnboundedSender<UIImageCacheLoaderCommand>,
     pub placeholder_avatar: TextureHandle,
 }
 
@@ -78,9 +77,9 @@ pub enum ImageLoadError {
 }
 
 impl UIImageCache {
-    pub fn new(ctx: egui::Context) -> (Self, Sender<UIImageCacheLoaderCommand>) {
+    pub fn new(ctx: egui::Context) -> (Self, UnboundedSender<UIImageCacheLoaderCommand>) {
         let cache = Arc::new(Mutex::new(HashMap::new()));
-        let (tx, rx) = std::sync::mpsc::channel::<UIImageCacheLoaderCommand>();
+        let (tx, rx) = unbounded_channel::<UIImageCacheLoaderCommand>();
         let tx1 = tx.clone();
 
         let yeah = load_image_bytes(include_bytes!("../res/usericon_tmp.png")).unwrap();
@@ -137,7 +136,7 @@ impl UIImageCache {
                 // not sure why it *wouldn't* have a parent but i'm just being safe
                 // i don't have a way to catch-all the slugs atm, so this is the better solution, it's infrequent and a non-ui thread anyway
                 if !fs::metadata(&parent).is_ok() {
-                    let res = fs::create_dir_all(&parent)?;
+                    fs::create_dir_all(&parent)?;
                 }
             }
             if let Some(remote) = remotes.get(&needle) {
@@ -146,9 +145,10 @@ impl UIImageCache {
                 let mut file = File::create(&path).await?;
 
                 let body = result.bytes().await?;
-                io::copy(&mut body.as_slice(), &mut file).await?;
+                let mut body_sliced: &[u8] = body.as_ref();
+                io::copy(&mut body_sliced, &mut file).await?;
 
-                let ci = load_image_bytes(&body)?;
+                let ci = load_image_bytes(body.as_ref())?;
                 cache.lock().unwrap().insert(
                     needle,
                     Some(context.load_texture(
@@ -201,17 +201,18 @@ impl UIImageCache {
 
     async fn run(
         context: egui::Context,
-        commander: Receiver<UIImageCacheLoaderCommand>,
+        mut commander: UnboundedReceiver<UIImageCacheLoaderCommand>,
         cache: Arc<Mutex<HashMap<UIImageType, Option<TextureHandle>>>>,
     ) {
         let mut remotes: HashMap<UIImageType, String> = HashMap::new();
 
         'outer: loop {
             match commander.try_recv() {
-                Err(error) => {
-                    if error == std::sync::mpsc::TryRecvError::Disconnected {
-                        break 'outer;
-                    }
+                Err(TryRecvError::Disconnected) => {
+                    break 'outer;
+                }
+                Err(TryRecvError::Empty) => {
+                    tokio::task::yield_now().await;
                 }
                 Ok(request) => match request {
                     UIImageCacheLoaderCommand::ProvideRemote(needle, target) => {

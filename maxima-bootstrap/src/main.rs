@@ -8,13 +8,13 @@ use std::string::FromUtf8Error;
 use thiserror::Error;
 use tokio::process::Command;
 
-use base64::{engine::general_purpose, Engine};
+use base64::{Engine, engine::general_purpose};
 use maxima::core::launch::BootstrapLaunchArgs;
+use maxima::util::BackgroundServiceControlError;
 use maxima::util::native::NativeError;
 #[cfg(windows)]
 use maxima::util::service::{is_service_valid, register_service};
-use maxima::util::BackgroundServiceControlError;
-use url::Url;
+use url::{Url, form_urlencoded};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -70,19 +70,18 @@ async fn handle_launch_args() -> Result<bool, RunError> {
 
     let result = run(&args).await;
     if cfg!(debug_assertions) || std::env::var("MAXIMA_DEBUG").is_ok() {
-        println!("Args: {:?}", &args);
+        println!("Args: {:?}", args);
 
         let str_result = result
             .as_ref()
             .map_err(|e| {
                 let source = e.source();
-                let error_str = if source.is_some() {
+
+                if source.is_some() {
                     source.unwrap().to_string()
                 } else {
                     e.to_string()
-                };
-
-                error_str
+                }
             })
             .err()
             .unwrap_or("Success".to_string());
@@ -116,22 +115,24 @@ async fn platform_launch(args: BootstrapLaunchArgs) -> Result<(), NativeError> {
     let mut binding = Command::new(args.path);
     let child = binding.args(args.args);
 
-    let status = child.spawn()?.wait().await?;
+    let _status = child.spawn()?.wait().await?;
     // bail!("{}", status.code().unwrap());
     Ok(())
 }
 
 #[cfg(unix)]
 async fn platform_launch(args: BootstrapLaunchArgs) -> Result<(), NativeError> {
-    use maxima::unix::wine::run_wine_command;
     use maxima::unix::wine::CommandType;
+    use maxima::unix::wine::run_wine_command;
+    use maxima::unix::wine::wine_prefix_dir;
 
     run_wine_command(
-        args.path,
+        args.path.into(),
         Some(args.args),
         None,
         false,
         CommandType::WaitForExitAndRun,
+        &wine_prefix_dir(&args.slug).unwrap(),
     )
     .await?;
 
@@ -153,20 +154,30 @@ async fn run(args: &[String]) -> Result<bool, RunError> {
 
         if arg.starts_with("origin2") {
             let url = Url::parse(arg)?;
-            let query = querystring::querify(url.query().unwrap());
-            let _offer_id = query.iter().find(|(x, _)| *x == "offerIds").unwrap().1;
-            let cmd_params = query.iter().find(|(x, _)| *x == "cmdParams").unwrap().1;
+            let mut offer_id = None;
+            let mut cmd_params = None;
+
+            for (key, value) in form_urlencoded::parse(url.query().unwrap_or_default().as_bytes()) {
+                match key.as_ref() {
+                    "offerIds" => offer_id = Some(value),
+                    "cmdParams" => cmd_params = Some(value),
+                    _ => {}
+                }
+            }
+
+            let _offer_id = offer_id.unwrap();
+            let cmd_params = cmd_params.unwrap();
 
             let mut child = Command::new(current_exe()?.with_file_name("maxima-cli.exe"));
             child.env(
                 "MAXIMA_LAUNCH_ARGS",
-                urlencoding::decode(cmd_params)?
+                urlencoding::decode(cmd_params.as_ref())?
                     .into_owned()
                     .replace("\\\"", "\""),
             );
             println!(
                 "{}",
-                urlencoding::decode(cmd_params)?
+                urlencoding::decode(cmd_params.as_ref())?
                     .into_owned()
                     .replace("\\\"", "\"")
             );
@@ -178,7 +189,15 @@ async fn run(args: &[String]) -> Result<bool, RunError> {
         }
 
         if arg.starts_with("qrc") {
-            let query = arg.split("login_successful.html?").collect::<Vec<&str>>()[1];
+            let raw_query = arg
+                .split("login_successful.html?")
+                .nth(1)
+                .unwrap_or_default();
+            let mut serializer = form_urlencoded::Serializer::new(String::new());
+            for (key, value) in form_urlencoded::parse(raw_query.as_bytes()) {
+                serializer.append_pair(key.as_ref(), value.as_ref());
+            }
+            let query = serializer.finish();
             reqwest::get(format!("http://127.0.0.1:31033/auth?{}", query)).await?;
 
             return Ok(true);

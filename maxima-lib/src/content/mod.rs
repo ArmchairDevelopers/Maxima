@@ -1,20 +1,37 @@
+use anyhow::Result;
 use std::time::Duration;
 
 use crate::core::{
     auth::storage::LockedAuthStorage,
     cache::DynamicCache,
     service_layer::{
-        ServiceAvailableBuild, ServiceAvailableBuilds, ServiceAvailableBuildsBuilder,
-        ServiceAvailableBuildsRequestBuilder, ServiceDownloadUrlMetadata,
+        SERVICE_REQUEST_AVAILABLEBUILDS, SERVICE_REQUEST_DOWNLOADURL, ServiceAvailableBuild,
+        ServiceAvailableBuildsRequestBuilder, ServiceDownloadType, ServiceDownloadUrlMetadata,
         ServiceDownloadUrlRequestBuilder, ServiceLayerClient, ServiceLayerError,
-        SERVICE_REQUEST_AVAILABLEBUILDS, SERVICE_REQUEST_DOWNLOADURL,
     },
 };
 
 pub mod downloader;
+pub mod exclusion;
 pub mod manager;
 pub mod zip;
 pub mod zlib;
+
+#[derive(Clone)]
+pub struct ServiceAvailableBuilds {
+    pub builds: Vec<ServiceAvailableBuild>,
+}
+
+impl ServiceAvailableBuilds {
+    pub fn live_build(&self) -> Option<&ServiceAvailableBuild> {
+        self.builds.iter().find(|b| {
+            b.download_type()
+                .as_ref()
+                .unwrap_or(&ServiceDownloadType::None)
+                == &ServiceDownloadType::Live
+        })
+    }
+}
 
 pub struct ContentService {
     service_layer: ServiceLayerClient,
@@ -47,16 +64,14 @@ impl ContentService {
         let builds: Vec<ServiceAvailableBuild> = self
             .service_layer
             .request(
-                SERVICE_REQUEST_AVAILABLEBUILDS,
+                &SERVICE_REQUEST_AVAILABLEBUILDS,
                 ServiceAvailableBuildsRequestBuilder::default()
                     .offer_id(offer_id.to_owned())
                     .build()?,
             )
             .await?;
 
-        let builds = ServiceAvailableBuildsBuilder::default()
-            .builds(builds)
-            .build()?;
+        let builds = ServiceAvailableBuilds { builds };
         self.request_cache.insert(cache_key, builds.clone());
         Ok(builds)
     }
@@ -74,7 +89,7 @@ impl ContentService {
         let url: ServiceDownloadUrlMetadata = self
             .service_layer
             .request(
-                SERVICE_REQUEST_DOWNLOADURL,
+                &SERVICE_REQUEST_DOWNLOADURL,
                 ServiceDownloadUrlRequestBuilder::default()
                     .offer_id(offer_id.to_owned())
                     .build_id(build_id.unwrap_or_default().to_owned())
