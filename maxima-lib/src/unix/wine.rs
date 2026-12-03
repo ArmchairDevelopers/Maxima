@@ -432,33 +432,3 @@ pub async fn parse_mx_wine_registry(slug: &str) -> Result<WineRegistry, NativeEr
 pub async fn invalidate_mx_wine_registry() {
     MX_WINE_REGISTRY.lock().await.clear();
 }
-
-fn normalize_key(key: &str) -> String {
-    let lower_key = key.to_lowercase();
-    if lower_key.starts_with("hkey_local_machine\\") {
-        lower_key
-            .trim_start_matches("hkey_local_machine\\")
-            .to_string()
-    } else {
-        lower_key
-    }
-}
-
-#[cfg(false)] // Unused method for now, but may be useful in the future
-pub async fn get_mx_wine_registry_value(
-    query_key: &str,
-    slug: Option<&str>,
-) -> Result<Option<String>, RegistryError> {
-    let registry_map = parse_mx_wine_registry(slug).await?;
-    let normalized_query_key = normalize_key(query_key);
-
-    let value = if let Some(value) = registry_map.get(&normalized_query_key) {
-        Some(value.clone())
-    } else {
-        let wow6432_query_key =
-            normalized_query_key.replace("software\\", "software\\wow6432node\\");
-        registry_map.get(&wow6432_query_key).cloned()
-    };
-
-    Ok(value.map(|x| x.replace("Z:", "").replace("\\", "/")))
-}

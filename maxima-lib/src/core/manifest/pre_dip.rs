@@ -1,7 +1,10 @@
 #![allow(non_snake_case)]
 
 use crate::{
-    core::manifest::{ManifestError, bytes_to_string},
+    core::manifest::{
+        ManifestError, bytes_to_string, remove_leading_slash, remove_trailing_backslash,
+        remove_trailing_slash,
+    },
     util::native::platform_path,
 };
 use derive_getters::Getters;
@@ -154,18 +157,6 @@ predip_type!(
         installManifest: PreDiPInstallManifest,
     }
 );
-
-fn remove_leading_slash(path: &str) -> &str {
-    path.strip_prefix('/').unwrap_or(path)
-}
-
-fn remove_trailing_slash(path: &str) -> &str {
-    path.strip_suffix('/').unwrap_or(path)
-}
-
-fn remove_trailing_backslash(path: &str) -> &str {
-    path.strip_suffix('\\').unwrap_or(path)
-}
 
 impl PreDiPManifest {
     pub async fn read(path: &Path) -> Result<Self, ManifestError> {

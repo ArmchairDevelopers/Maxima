@@ -145,14 +145,12 @@ pub type ProgressCallback = Box<dyn Fn(usize) + Send>;
 pub struct GameDownloader {
     offer_id: String,
     slug: String,
-    path: PathBuf,
     wine_prefix: Option<PathBuf>,
     downloader: Arc<ZipDownloader>,
     entries: Vec<ZipFileEntry>,
     output_dir: PathBuf,
     cancel_token: CancellationToken,
     completed_bytes: Arc<AtomicUsize>,
-    total_count: usize,
     total_bytes: usize,
     notify: Arc<Notify>,
 }
@@ -180,7 +178,6 @@ impl GameDownloader {
             entries.push(ele.clone());
         }
 
-        let total_count = entries.len();
         let total_bytes = entries
             .iter()
             .map(|x| *x.compressed_size() as usize)
@@ -190,14 +187,12 @@ impl GameDownloader {
         Ok(GameDownloader {
             offer_id: game.offer_id.to_owned(),
             slug: game.slug.to_owned(),
-            path: game.path.to_owned(),
             wine_prefix: game.wine_prefix.clone(),
             downloader: Arc::new(downloader),
             entries,
             output_dir: game.path.clone(),
             cancel_token: CancellationToken::new(),
             completed_bytes: Arc::new(AtomicUsize::new(0)),
-            total_count,
             total_bytes,
             notify: Arc::new(Notify::new()),
         })

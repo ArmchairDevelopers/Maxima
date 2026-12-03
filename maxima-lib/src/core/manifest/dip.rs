@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    core::manifest::{ManifestError, bytes_to_string},
+    core::manifest::{
+        ManifestError, bytes_to_string, remove_leading_slash, remove_trailing_backslash,
+        remove_trailing_slash,
+    },
     util::native::platform_path,
 };
 use derive_getters::Getters;
@@ -201,18 +204,6 @@ dip_type!(
         executable: DiPTouchup,
     }
 );
-
-fn remove_leading_slash(path: &str) -> &str {
-    path.strip_prefix('/').unwrap_or(path)
-}
-
-fn remove_trailing_slash(path: &str) -> &str {
-    path.strip_suffix('/').unwrap_or(path)
-}
-
-fn remove_trailing_backslash(path: &str) -> &str {
-    path.strip_suffix('\\').unwrap_or(path)
-}
 
 fn split_args(s: &str) -> Result<Vec<String>, ManifestError> {
     let mut args = Vec::new();

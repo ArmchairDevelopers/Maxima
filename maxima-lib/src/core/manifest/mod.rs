@@ -35,6 +35,18 @@ pub enum ManifestError {
 
 pub const MANIFEST_RELATIVE_PATH: &str = "__Installer/installerdata.xml";
 
+pub(super) fn remove_leading_slash(path: &str) -> &str {
+    path.strip_prefix('/').unwrap_or(path)
+}
+
+pub(super) fn remove_trailing_slash(path: &str) -> &str {
+    path.strip_suffix('/').unwrap_or(path)
+}
+
+pub(super) fn remove_trailing_backslash(path: &str) -> &str {
+    path.strip_suffix('\\').unwrap_or(path)
+}
+
 #[async_trait::async_trait]
 pub trait GameManifest: Send + std::fmt::Debug {
     async fn run_touchup(

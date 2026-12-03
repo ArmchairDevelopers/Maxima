@@ -11,7 +11,6 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt, TryStreamExt};
 use log::{debug, error};
 use reqwest::{Client, StatusCode};
-use rustls::compress;
 use strum_macros::Display;
 use tokio::{
     fs::{OpenOptions, create_dir_all},

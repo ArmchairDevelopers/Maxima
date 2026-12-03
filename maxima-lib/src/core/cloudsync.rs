@@ -17,7 +17,7 @@ use super::{auth::storage::LockedAuthStorage, endpoints::API_CLOUDSYNC, library:
 use crate::util::native::{NativeError, SafeParent, SafeStr};
 use derive_getters::Getters;
 use log::{debug, error};
-use reqwest::{Client, ClientBuilder};
+use reqwest::{Client, ClientBuilder, Response};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -238,6 +238,26 @@ impl<'a> CloudSyncLock<'a> {
         })
     }
 
+    async fn authorize_requests(
+        &self,
+        requests: &CloudSyncRequests,
+    ) -> Result<Response, CloudSyncError> {
+        let (token, user_id) = acquire_auth(self.auth).await?;
+        let body = quick_xml::se::to_string(requests)
+            .unwrap()
+            .replace("CloudSyncRequests", "requests");
+
+        Ok(self
+            .client
+            .put(format!("{}/lock/authorize/{}", API_CLOUDSYNC, user_id))
+            .header(AUTH_HEADER, token)
+            .header(LOCK_HEADER, &self.lock)
+            .header("Content-Type", "application/xml")
+            .body(body)
+            .send()
+            .await?)
+    }
+
     pub async fn release(&self) -> Result<(), CloudSyncError> {
         let (token, user_id) = acquire_auth(self.auth).await?;
 
@@ -302,20 +322,7 @@ impl<'a> CloudSyncLock<'a> {
             return Ok(());
         }
 
-        let (token, user_id) = acquire_auth(self.auth).await?;
-        let body = quick_xml::se::to_string(&value)
-            .unwrap()
-            .replace("CloudSyncRequests", "requests");
-
-        let res = self
-            .client
-            .put(format!("{}/lock/authorize/{}", API_CLOUDSYNC, user_id))
-            .header(AUTH_HEADER, token)
-            .header(LOCK_HEADER, &self.lock)
-            .header("Content-Type", "application/xml")
-            .body(body.to_owned())
-            .send()
-            .await?;
+        let res = self.authorize_requests(&value).await?;
 
         let text = res.text().await?;
         let authorizations: CloudSyncAuthorizationResponses = quick_xml::de::from_str(&text)?;
@@ -372,7 +379,6 @@ impl<'a> CloudSyncLock<'a> {
                 base62: String,
             },
             Text {
-                name: String,
                 text: String,
             },
         }
@@ -466,29 +472,10 @@ impl<'a> CloudSyncLock<'a> {
             let manifest = quick_xml::se::to_string(&manifest)
                 .unwrap()
                 .replace("CloudSyncManifest", "manifest");
-            data.insert(
-                0,
-                WriteData::Text {
-                    name: "manifest.xml".to_owned(),
-                    text: manifest,
-                },
-            );
+            data.insert(0, WriteData::Text { text: manifest });
         }
 
-        let (token, user_id) = acquire_auth(self.auth).await?;
-        let body = quick_xml::se::to_string(&auth_reqs)
-            .unwrap()
-            .replace("CloudSyncRequests", "requests");
-
-        let res = self
-            .client
-            .put(format!("{}/lock/authorize/{}", API_CLOUDSYNC, user_id))
-            .header(AUTH_HEADER, token)
-            .header(LOCK_HEADER, &self.lock)
-            .header("Content-Type", "application/xml")
-            .body(body)
-            .send()
-            .await?;
+        let res = self.authorize_requests(&auth_reqs).await?;
 
         let text = res.error_for_status()?.text().await?;
         let authorizations: CloudSyncAuthorizationResponses = quick_xml::de::from_str(&text)?;
