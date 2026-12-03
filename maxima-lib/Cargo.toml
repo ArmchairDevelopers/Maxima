@@ -67,10 +67,9 @@ globset = "0.4.20"
 rustls-pki-types = "1.15.1"
 tokio-stream = "0.1.19"
 sha1 = "0.11.0"
-libz-sys = "1.1.30"
 anyhow = { workspace = true }
-dirs = "7.0.0"
 async-compression = { version = "0.4.51", features = ["tokio", "deflate"] }
+flate2 = "1.1.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

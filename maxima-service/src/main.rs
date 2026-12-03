@@ -10,6 +10,3 @@ fn main() -> Result<(), service::error::ServerError> {
     service::start_service()?;
     Ok(())
 }
-
-#[cfg(not(windows))]
-fn main() {}

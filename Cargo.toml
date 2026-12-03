@@ -36,10 +36,6 @@ winreg = "0.56.0"
 windows-service = "0.8.1"
 is_elevated = "0.1.2"
 
-[patch.crates-io]
-async-compression = { git = "https://github.com/sjp761/async-compression.git", rev = "0ea9771229f9dcf04fc045cdf494bfb3b01dd2eb", version = "0.4.51" }
-flate2 = { git = "https://github.com/sjp761/flate2-rs.git", rev = "3dc0e2d34c1b99d3fa1d1a31a608101ef8c76ee7", version = "1.1.10" }
-
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

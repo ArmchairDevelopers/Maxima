@@ -279,7 +279,7 @@ impl GameDownloader {
                 tokio::select! {
                     result = downloader.download_single_file(&ele, &output_dir, on_progress) => {
                         if let Err(err) = result {
-                            error!("File download failed: {}", err);
+                            error!("File download failed for {}: {}", ele.name(), err);
                         }
                     },
                     _ = cancel_token.cancelled() => {
@@ -424,8 +424,6 @@ impl ContentManager {
         Ok(())
     }
 
-    /// Pauses the active download. Partial files and saved zlib states stay
-    /// on disk, so it can be resumed later via `install_now` with the same game.
     pub async fn pause_install(&mut self, offer_id: &str) -> Result<(), ContentManagerError> {
         if let Some(current) = &self.current
             && current.offer_id() == offer_id

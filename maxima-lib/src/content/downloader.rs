@@ -1,180 +1,29 @@
-use crate::content::zlib::restore_zlib_state;
 use std::{
     io,
-    path::{Path, PathBuf},
+    path::Path,
     pin::Pin,
     task::{self, Poll},
 };
 
 use anyhow::{Result, bail};
 use async_compression::tokio::write::DeflateDecoder;
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use futures::{Stream, StreamExt, TryStreamExt};
 use log::{debug, error};
 use reqwest::{Client, StatusCode};
+use rustls::compress;
 use strum_macros::Display;
 use tokio::{
     fs::{OpenOptions, create_dir_all},
-    io::{AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader},
 };
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 
-use crate::content::{manager::ProgressCallback, zip::CompressionType, zlib::write_zlib_state};
+use crate::content::{manager::ProgressCallback, zip::CompressionType};
 
 use super::zip::{ZipFile, ZipFileEntry};
 
-/// How often we persist the zlib state, in bytes of *compressed* input.
-const STATE_SAVE_INTERVAL: usize = 1_048_576;
 const MAX_RETRIES: u32 = 3;
-
-#[derive(Debug)]
-enum DecoderRestoreError {
-    CacheEmpty,
-}
-
-trait RestorableDecoder {
-    fn save_state(&mut self);
-    fn restore_state(&mut self) -> Result<(u64, u64), DecoderRestoreError>;
-}
-
-struct RestorableDeflateDecoder<W: AsyncWrite> {
-    inner: DeflateDecoder<W>,
-    file_name: String,
-    file_path: PathBuf,
-    bytes_written: usize,
-    bytes_since_last: usize,
-    should_save: bool,
-}
-
-impl<W: AsyncWrite> RestorableDeflateDecoder<W> {
-    fn new(decoder: DeflateDecoder<W>, file_name: String, file_path: PathBuf) -> Self {
-        Self {
-            inner: decoder,
-            file_name,
-            file_path,
-            bytes_written: 0,
-            bytes_since_last: 0,
-            should_save: false,
-        }
-    }
-
-    fn update_bytes_written(&mut self, bytes: usize) {
-        self.bytes_written += bytes;
-        self.bytes_since_last += bytes;
-        self.should_save = self.bytes_since_last >= STATE_SAVE_INTERVAL;
-    }
-
-    fn state_path(&self) -> Result<PathBuf> {
-        let dir = dirs::cache_dir()
-            .ok_or_else(|| anyhow::anyhow!("no cache dir"))?
-            .join("Maxima");
-        std::fs::create_dir_all(&dir)?;
-
-        let safe_name = self.file_name.replace(['/', '\\'], "_");
-        Ok(dir.join(format!("{}.state", safe_name)))
-    }
-
-    fn zstream(&mut self) -> &mut libz_sys::z_stream {
-        self.inner
-            .inner_mut()
-            .decoder_mut()
-            .inner
-            .decompress
-            .get_raw()
-    }
-
-    pub fn get_mut(&mut self) -> &mut W {
-        self.inner.get_mut()
-    }
-}
-
-impl<W: AsyncWrite> RestorableDecoder for RestorableDeflateDecoder<W> {
-    fn save_state(&mut self) {
-        let mut buf = BytesMut::new();
-        write_zlib_state(&mut buf, self.zstream());
-
-        match self.state_path() {
-            Ok(path) => {
-                if let Err(e) = std::fs::write(&path, buf) {
-                    error!("Failed to write state {}: {e}", path.display());
-                } else {
-                    self.bytes_since_last = 0;
-                    debug!("Serialized zlib state");
-                }
-            }
-            Err(e) => error!("Failed to resolve state path: {e}"),
-        }
-    }
-
-    #[cfg(unix)]
-    fn restore_state(&mut self) -> Result<(u64, u64), DecoderRestoreError> {
-        return Err(DecoderRestoreError::CacheEmpty);
-    }
-
-    #[cfg(windows)]
-    fn restore_state(&mut self) -> Result<(u64, u64), DecoderRestoreError> {
-        use log::info;
-
-        if !self.file_path.exists() || std::fs::metadata(self.file_path.clone()).unwrap().len() == 0
-        {
-            return Err(DecoderRestoreError::CacheEmpty);
-        }
-        let path = self
-            .state_path()
-            .map_err(|_| DecoderRestoreError::CacheEmpty)?;
-
-        if !path.exists() {
-            debug!("No cache available.");
-            return Err(DecoderRestoreError::CacheEmpty);
-        }
-
-        info!("Got some cache!");
-        let mut bytes = Bytes::from(std::fs::read(path).unwrap());
-
-        let decompress = &mut self.inner.inner_mut().decoder_mut().inner.decompress;
-        decompress.reset(false);
-
-        {
-            let zstream = decompress.get_raw();
-            restore_zlib_state(&mut bytes, zstream);
-        }
-        debug!("reset and restored zlib state");
-
-        Ok((decompress.total_in(), decompress.total_out()))
-    }
-}
-
-impl<W: AsyncWrite + Unpin> AsyncWrite for RestorableDeflateDecoder<W> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut task::Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let poll_result = Pin::new(&mut self.inner).poll_write(cx, buf);
-
-        if let Poll::Ready(Ok(n)) = &poll_result {
-            self.update_bytes_written(*n);
-        }
-
-        #[cfg(windows)]
-        if self.should_save
-            && let Poll::Ready(Ok(())) = Pin::new(&mut self.inner).poll_flush(cx)
-        {
-            debug!("save interval reached, serializing state...");
-            self.save_state();
-        }
-
-        poll_result
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
 
 pub struct ZipDownloader {
     url: String,
@@ -183,13 +32,6 @@ pub struct ZipDownloader {
 }
 
 impl ZipDownloader {
-    fn clear_state(file_name: &str) {
-        if let Some(dir) = dirs::cache_dir() {
-            let safe_name = file_name.replace(['/', '\\'], "_");
-            let _ = std::fs::remove_file(dir.join("Maxima").join(format!("{}.state", safe_name)));
-        }
-    }
-
     pub async fn new(url: &str) -> Result<Self> {
         let manifest = ZipFile::fetch(url).await?;
         Ok(Self {
@@ -228,48 +70,41 @@ impl ZipDownloader {
 
         if *entry.uncompressed_size() == 0 {
             debug!("{} is empty", entry.name());
-            return Ok(0);
+            progress_callback(*entry.compressed_size() as usize);
+            return Ok(*entry.compressed_size() as u64); // At worst, no op. At best bug prevention
         }
 
-        let mut file_opts = OpenOptions::new();
-        if file_path.exists() {
-            file_opts.append(true); // Existence check because the file is created with read only perms with append (bug in tokio maybe?)
-        } else {
-            file_opts.write(true);
+        if file_path.exists()
+            && *entry.uncompressed_size() as u64 == tokio::fs::metadata(&file_path).await?.len()
+            && crc32fast::hash(&tokio::fs::read(&file_path).await?) == *entry.crc32()
+        {
+            progress_callback(*entry.compressed_size() as usize);
+            return Ok(*entry.compressed_size() as u64);
         }
 
-        let file = file_opts.create(true).open(&file_path).await?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&file_path)
+            .await?;
 
-        let mut compressed_offset = 0;
+        let compressed_offset = match entry.compression_type() {
+            CompressionType::None => {
+                file.seek(io::SeekFrom::End(0)).await?;
+                tokio::fs::metadata(&file_path).await?.len()
+            }
+            CompressionType::Deflate => 0,
+        };
+
         let writer = tokio::io::BufWriter::new(file);
         let mut writer: Box<dyn AsyncWrite + Unpin + Send> = match entry.compression_type() {
-            CompressionType::None => {
-                compressed_offset = tokio::fs::metadata(&file_path)
-                    .await
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                Box::new(writer)
-            }
+            CompressionType::None => Box::new(writer),
             CompressionType::Deflate => {
                 let decoder = DeflateDecoder::new(writer);
-                let mut decoder =
-                    RestorableDeflateDecoder::new(decoder, entry.name().into(), file_path.clone());
-
-                match decoder.restore_state() {
-                    Ok((bytes_in, _bytes_out)) => {
-                        // bytes_in = compressed bytes consumed (from zlib state)
-                        compressed_offset = bytes_in; // Use this for HTTP range
-                        // Note: we don't need bytes_out here, but we keep it for set_len
-                        decoder.get_mut().get_mut().set_len(_bytes_out).await?;
-                    }
-                    Err(err) => {
-                        decoder.get_mut().get_mut().set_len(0).await?;
-                        debug!("Failed to restore state for {}: {:?}", entry.name(), err);
-                    }
-                }
                 Box::new(decoder)
             }
         };
+
         progress_callback(compressed_offset as usize);
         let offset = entry.data_offset();
         let start_offset = offset + compressed_offset as i64; // Add compressed offset, not decompressed
@@ -282,13 +117,6 @@ impl ZipDownloader {
             entry.compressed_size()
         );
 
-        // Ensure we don't request past the end or invalid ranges
-        if compressed_offset >= *entry.compressed_size() as u64 {
-            debug!("{} already fully downloaded, skipping", entry.name());
-            writer.shutdown().await?;
-            Self::clear_state(entry.name());
-            return Ok(compressed_offset);
-        }
         if start_offset > end_offset {
             bail!(
                 "Invalid range calculation: start {} > end {}",

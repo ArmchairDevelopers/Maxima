@@ -178,7 +178,8 @@ pub async fn handle_touchup_request(
     let result = manifest
         .run_touchup(&install_path, wine_prefix_path.clone())
         .await;
-    if std::env::var("MAXIMA_FORCE_INSTALL").is_err() { // Added for GardenGate Author
+    if std::env::var("MAXIMA_FORCE_INSTALL").is_err() {
+        // Added for GardenGate Author
         result?;
     }
     let game_install_info = GameInstallInfo::new(install_path, wine_prefix_path);
