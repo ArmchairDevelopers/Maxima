@@ -57,7 +57,7 @@ pub enum AuthError {
     #[error(transparent)]
     PCSign(#[from] HardwareHashError),
     #[error(transparent)]
-    HeaderStr(#[from] http::header::ToStrError),
+    HeaderStr(#[from] reqwest::header::ToStrError),
 
     #[error("no token was provided")]
     NoToken,

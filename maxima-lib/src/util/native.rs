@@ -26,8 +26,6 @@ pub enum DownloadError {
     #[error(transparent)]
     Request(#[from] reqwest::Error),
     #[error(transparent)]
-    Request1(#[from] ureq::Error),
-    #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Serialization(#[from] serde_json::Error),

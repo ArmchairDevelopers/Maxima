@@ -29,12 +29,9 @@ chrono = "0.4.45"
 regex = { workspace = true }
 directories = { workspace = true }
 open = "5.4.4"
-ureq = { version = "3.4.2", features = ["rustls"] }
 sysinfo = "0.39.6"
 strum_macros = { workspace = true }
 sha2 = "0.11.1"
-tar = "0.4.46"
-xz2 = "0.1.7"
 toml = "1.1.8"
 bytebuffer = "2.3.0"
 derive-getters = "0.5.0"
@@ -62,14 +59,12 @@ pelite = "0.10.0"
 gethostname = "1.1.0"
 thiserror = { workspace = true }
 url = { workspace = true }
-http = "1.5.0"
 globset = "0.4.20"
 rustls-pki-types = "1.15.1"
 tokio-stream = "0.1.19"
 sha1 = "0.11.0"
 anyhow = { workspace = true }
 async-compression = { version = "0.4.51", features = ["tokio", "deflate"] }
-flate2 = "1.1.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -98,6 +93,8 @@ wmi = "0.18.4"
 
 [target.'cfg(unix)'.dependencies]
 which = "8.0"
+tar = "0.4.46"
+xz2 = "0.1.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 smbios-lib = "0.9.4"

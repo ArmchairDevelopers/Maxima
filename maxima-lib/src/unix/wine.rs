@@ -194,20 +194,18 @@ pub(crate) async fn install_runtime(
         }
     };
 
-    let res = match ureq::get(&runtime.url)
+    let res = reqwest::Client::new()
+        .get(&runtime.url)
         .header("User-Agent", "ArmchairDevelopers/Maxima")
-        .call()
-    {
-        Err(err) => return Err(NativeError::Download(DownloadError::Request1(err))),
-        Ok(res) => res,
-    };
+        .send()
+        .await
+        .map_err(DownloadError::from)?;
 
     if res.status() != StatusCode::OK {
         return Err(NativeError::Download(DownloadError::Http(key.to_string())));
     }
 
-    let mut body: Vec<u8> = vec![];
-    res.into_body().as_reader().read_to_end(&mut body)?;
+    let body = res.bytes().await.map_err(DownloadError::from)?;
 
     if path.exists() {
         remove_dir_all(&path)?;

@@ -91,10 +91,6 @@ enum Mode {
         #[arg(long)]
         user_id: String,
     },
-    GetGameBySlug {
-        #[arg(long)]
-        slug: String,
-    },
     TestRTMConnection,
     ListFriends,
     GetLegacyCatalogDef {
@@ -294,7 +290,6 @@ async fn startup() -> Result<()> {
         Mode::ReadLicenseFile { content_id } => read_license_file(&content_id).await,
         Mode::ListFriends => list_friends(maxima_arc.clone()).await,
         Mode::GetUserById { user_id } => get_user_by_id(maxima_arc.clone(), &user_id).await,
-        Mode::GetGameBySlug { slug } => get_game_by_slug(maxima_arc.clone(), &slug).await,
         Mode::TestRTMConnection => test_rtm_connection(maxima_arc.clone()).await,
         Mode::GetLegacyCatalogDef { offer_id } => {
             get_legacy_catalog_def(maxima_arc.clone(), &offer_id).await
@@ -669,11 +664,6 @@ async fn get_user_by_id(maxima_arc: LockedMaxima, user_id: &str) -> Result<()> {
 
     info!("Name: {}", player.display_name());
     dbg!(player);
-    Ok(())
-}
-
-async fn get_game_by_slug(_maxima_arc: LockedMaxima, _slug: &str) -> Result<()> {
-    // TODO: implement
     Ok(())
 }
 

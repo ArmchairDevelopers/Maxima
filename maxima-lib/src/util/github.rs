@@ -29,14 +29,15 @@ pub fn fetch_github_releases(
         author, repository
     );
 
-    let res = ureq::get(&url)
+    let res = reqwest::blocking::Client::new()
+        .get(&url)
         .header("User-Agent", "ArmchairDevelopers/Maxima")
-        .call()?;
+        .send()?;
     if res.status() != StatusCode::OK {
-        return Err(DownloadError::Http(res.into_body().read_to_string()?));
+        return Err(DownloadError::Http(res.text()?));
     }
 
-    let text = res.into_body().read_to_string()?;
+    let text = res.text()?;
     let result = serde_json::from_str(text.as_str())?;
     Ok(result)
 }
@@ -51,14 +52,15 @@ pub fn fetch_github_release(
         author, repository, version
     );
 
-    let res = ureq::get(&url)
+    let res = reqwest::blocking::Client::new()
+        .get(&url)
         .header("User-Agent", "ArmchairDevelopers/Maxima")
-        .call()?;
+        .send()?;
     if res.status() != StatusCode::OK {
-        return Err(DownloadError::Http(res.into_body().read_to_string()?));
+        return Err(DownloadError::Http(res.text()?));
     }
 
-    let text = res.into_body().read_to_string()?;
+    let text = res.text()?;
     let result = serde_json::from_str(text.as_str())?;
     Ok(result)
 }
@@ -66,16 +68,13 @@ pub fn fetch_github_release(
 pub fn github_download_asset(asset: &GithubAsset, path: &PathBuf) -> Result<(), DownloadError> {
     info!("Downloading {}...", asset.name);
 
-    let res = ureq::get(&asset.browser_download_url).call()?;
+    let res = reqwest::blocking::get(&asset.browser_download_url)?;
     if res.status() != StatusCode::OK {
-        return Err(DownloadError::Http(res.into_body().read_to_string()?));
+        return Err(DownloadError::Http(res.text()?));
     }
 
     let mut body: Vec<u8> = vec![];
-    res.into_body()
-        .into_reader()
-        .take(asset.size)
-        .read_to_end(&mut body)?;
+    res.take(asset.size).read_to_end(&mut body)?;
 
     std::fs::write(path, body)?;
     Ok(())
