@@ -99,6 +99,8 @@ pub enum NativeError {
     StripPrefix(#[from] std::path::StripPrefixError),
     #[error(transparent)]
     ParseInt(#[from] ParseIntError),
+    #[error(transparent)]
+    Glob(#[from] globset::Error),
 
     #[error("missing `{0}` environment variable")]
     MissingEnvironmentVariable(String),

@@ -167,15 +167,9 @@ impl GameDownloader {
         debug!("URL: {}", url.url());
 
         let downloader = ZipDownloader::new(url.url()).await?;
-        let exclusion_list = get_exclusion_list(game.slug());
-        let mut entries = Vec::new();
-        for ele in downloader.manifest().entries() {
-            // TODO: Filtering
-            if exclusion_list.is_match(ele.name()) {
-                // info!("Excluding file from download: {}", ele.name()); Spams if a lot of files are excluded
-                continue;
-            }
-            entries.push(ele.clone());
+        let mut entries = downloader.manifest().entries().clone();
+        if let Ok(glob_set) = get_exclusion_list(&game.slug) {
+            entries.retain(|entry| !glob_set.is_match(entry.name()));
         }
 
         let total_bytes = entries
