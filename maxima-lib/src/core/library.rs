@@ -135,11 +135,7 @@ impl OwnedOffer {
             None => return Err(LibraryError::NoManifest(self.slug.clone())),
         };
 
-        if let Some(version) = manifest.version() {
-            Ok(version)
-        } else {
-            Err(LibraryError::NoVersion(self.slug.clone()))
-        }
+        Ok(manifest.version().to_owned())
     }
 
     pub async fn local_manifest(&self) -> Result<Option<Box<dyn GameManifest>>, ManifestError> {

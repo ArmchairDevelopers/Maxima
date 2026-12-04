@@ -1,10 +1,11 @@
 pub mod dip;
 pub mod pre_dip;
 
+use crate::util::native::platform_path;
 use dip::DiPManifest;
 use pre_dip::PreDiPManifest;
 use quick_xml::DeError;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -47,67 +48,6 @@ pub(super) fn remove_trailing_backslash(path: &str) -> &str {
     path.strip_suffix('\\').unwrap_or(path)
 }
 
-#[async_trait::async_trait]
-pub trait GameManifest: Send + std::fmt::Debug {
-    async fn run_touchup(
-        &self,
-        install_path: &PathBuf,
-        wine_prefix_path: Option<PathBuf>,
-    ) -> Result<(), ManifestError>;
-    fn execute_path(&self, trial: bool) -> Option<String>;
-    fn version(&self) -> Option<String>;
-    fn needs_touchup_on_locate(&self) -> bool;
-}
-#[async_trait::async_trait]
-impl GameManifest for DiPManifest {
-    async fn run_touchup(
-        &self,
-        install_path: &PathBuf,
-        wine_prefix_path: Option<PathBuf>,
-    ) -> Result<(), ManifestError> {
-        self.run_touchup(install_path, wine_prefix_path).await
-    }
-
-    fn execute_path(&self, trial: bool) -> Option<String> {
-        self.execute_path(trial)
-            .map(std::string::ToString::to_string)
-    }
-
-    fn version(&self) -> Option<String> {
-        Some(self.version().to_string())
-    }
-
-    fn needs_touchup_on_locate(&self) -> bool {
-        self.buildMetaData()
-            .featureFlags()
-            .attr_forceTouchupInstallerAfterUpdate
-            .eq_ignore_ascii_case("true")
-    }
-}
-
-#[async_trait::async_trait]
-impl GameManifest for PreDiPManifest {
-    async fn run_touchup(
-        &self,
-        install_path: &PathBuf,
-        wine_prefix_path: Option<PathBuf>,
-    ) -> Result<(), ManifestError> {
-        self.run_touchup(install_path, wine_prefix_path).await
-    }
-
-    fn execute_path(&self, _: bool) -> Option<String> {
-        None // pre-dip games don't have an exe field, usually they put the exe in the "exclude" section for some reason
-    }
-
-    fn version(&self) -> std::option::Option<std::string::String> {
-        Some(self.version().to_string())
-    }
-
-    fn needs_touchup_on_locate(&self) -> bool {
-        false // pre-DiP games never had this concept
-    }
-}
-
 /// https://www.reddit.com/r/rust/comments/11co87m/comment/ja4sy88
 fn bytes_to_string(bytes: Vec<u8>) -> Option<String> {
     if let Ok(v) = String::from_utf8(bytes.clone()) {
@@ -129,6 +69,35 @@ pub fn from_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Man
     Ok(quick_xml::de::from_str(&string)?)
 }
 
+fn split_args(s: &str) -> Result<Vec<String>, ManifestError> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+
+    for ch in s.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ' ' if !in_quotes => {
+                if !current.is_empty() {
+                    args.push(current.clone());
+                    current.clear();
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+
+    if in_quotes {
+        return Err(ManifestError::Decode);
+    }
+
+    if !current.is_empty() {
+        args.push(current);
+    }
+
+    Ok(args)
+}
+
 pub async fn load_manifest_from_disk(
     path_to_xml: PathBuf,
 ) -> Result<Box<dyn GameManifest>, ManifestError> {
@@ -147,7 +116,87 @@ pub async fn load_manifest_from_disk(
     }
 }
 
-// 2 different thing for windows and unix as only windows needs elevation,
+#[async_trait::async_trait]
+pub trait GameManifest: Send + std::fmt::Debug + Sync {
+    fn locale(&self) -> &str;
+    fn touchup_path(&self) -> &str;
+    fn touchup_parameters(&self) -> &str;
+
+    #[cfg(unix)]
+    async fn run_touchup(
+        &self,
+        install_path: &PathBuf,
+        wine_prefix_path: Option<PathBuf>,
+    ) -> Result<(), ManifestError> {
+        use crate::unix::{
+            fs::case_insensitive_path,
+            wine::{CommandType, invalidate_mx_wine_registry, run_wine_command},
+        };
+
+        let install_path = PathBuf::from(remove_trailing_slash(
+            install_path.to_str().ok_or(ManifestError::Decode)?,
+        ));
+        let args = self.collect_touchup_args(&install_path)?;
+        let path = install_path.join(self.touchup_path());
+        let path = case_insensitive_path(path).to_string_lossy().to_string();
+        run_wine_command(
+            path.into(),
+            Some(args),
+            None,
+            true,
+            CommandType::Run,
+            &wine_prefix_path.unwrap(),
+        )
+        .await?;
+        invalidate_mx_wine_registry().await;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    async fn run_touchup(
+        &self,
+        install_path: &PathBuf,
+        _wine_prefix_path: Option<PathBuf>,
+    ) -> Result<(), ManifestError> {
+        use crate::util::native::NativeError;
+        use tokio::process::Command;
+
+        let args = self.collect_touchup_args(install_path)?;
+        let path = install_path.join(self.touchup_path());
+        let status = Command::new(&path).args(&args).spawn()?.wait().await?;
+
+        if !status.success() {
+            return Err(ManifestError::Native(NativeError::Command(
+                status.code().unwrap_or(0),
+            )));
+        }
+
+        Ok(())
+    }
+
+    fn execute_path(&self, trial: bool) -> Option<String>;
+    fn needs_touchup_on_locate(&self) -> bool;
+    fn version(&self) -> &str;
+
+    fn collect_touchup_args(&self, install_path: &Path) -> Result<Vec<String>, ManifestError> {
+        let install_str = platform_path(
+            remove_trailing_backslash(install_path.to_str().ok_or(ManifestError::Decode)?)
+                .replace('/', "\\"),
+        )
+        .to_str()
+        .ok_or(ManifestError::Decode)?
+        .to_string();
+
+        let expanded = self
+            .touchup_parameters()
+            .replace("{locale}", self.locale())
+            .replace("{installLocation}", &install_str);
+
+        split_args(&expanded)
+    }
+}
+
+// 2 different thing for windows and unix as only windows needs elevation
 
 #[cfg(windows)]
 pub async fn handle_touchup_request(

@@ -1,14 +1,8 @@
 #![allow(non_snake_case)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::{
-    core::manifest::{
-        ManifestError, bytes_to_string, remove_leading_slash, remove_trailing_backslash,
-        remove_trailing_slash,
-    },
-    util::native::platform_path,
-};
+use crate::core::manifest::{GameManifest, ManifestError, bytes_to_string, remove_leading_slash};
 use derive_getters::Getters;
 use serde::Deserialize;
 
@@ -205,35 +199,6 @@ dip_type!(
     }
 );
 
-fn split_args(s: &str) -> Result<Vec<String>, ManifestError> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-
-    for ch in s.chars() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            ' ' if !in_quotes => {
-                if !current.is_empty() {
-                    args.push(current.clone());
-                    current.clear();
-                }
-            }
-            _ => current.push(ch),
-        }
-    }
-
-    if in_quotes {
-        return Err(ManifestError::Decode);
-    }
-
-    if !current.is_empty() {
-        args.push(current);
-    }
-
-    Ok(args)
-}
-
 impl DiPTouchup {
     pub fn path(&self) -> &str {
         remove_leading_slash(&self.filePath)
@@ -262,10 +227,6 @@ impl DiPManifest {
         Ok(quick_xml::de::from_str(&string)?)
     }
 
-    pub fn version(&self) -> &str {
-        &self.buildMetaData.gameVersion.attr_version
-    }
-
     pub fn locale(&self) -> &str {
         self.gameTitles
             .items
@@ -283,79 +244,35 @@ impl DiPManifest {
             .find(|l| l.is_trial() == trial)
             .map(|l| l.filePath.as_str())
     }
+}
 
-    fn collect_touchup_args(
-        &self,
-        install_path: &Path,
-        locale: &str,
-    ) -> Result<Vec<String>, ManifestError> {
-        let install_str = platform_path(
-            remove_trailing_backslash(install_path.to_str().ok_or(ManifestError::Decode)?)
-                .replace('/', "\\"),
-        )
-        .to_str()
-        .ok_or(ManifestError::Decode)?
-        .to_string();
-
-        let expanded = self
-            .touchup
-            .parameters
-            .replace("{locale}", locale)
-            .replace("{installLocation}", &install_str);
-
-        split_args(&expanded)
+#[async_trait::async_trait]
+impl GameManifest for DiPManifest {
+    fn locale(&self) -> &str {
+        self.locale()
     }
 
-    #[cfg(unix)]
-    pub async fn run_touchup(
-        &self,
-        install_path: &PathBuf,
-        wine_prefix_path: Option<PathBuf>,
-    ) -> Result<(), ManifestError> {
-        use crate::unix::{
-            fs::case_insensitive_path,
-            wine::{CommandType, invalidate_mx_wine_registry, run_wine_command},
-        };
-
-        let install_path = PathBuf::from(remove_trailing_slash(
-            install_path.to_str().ok_or(ManifestError::Decode)?,
-        ));
-        let args = self.collect_touchup_args(&install_path, self.locale())?;
-        let path = install_path.join(&self.touchup.path());
-        let path = case_insensitive_path(path).to_string_lossy().to_string();
-        run_wine_command(
-            path.into(),
-            Some(args),
-            None,
-            true,
-            CommandType::Run,
-            &wine_prefix_path.unwrap(),
-        )
-        .await?;
-        invalidate_mx_wine_registry().await;
-        Ok(())
+    fn version(&self) -> &str {
+        &self.buildMetaData.gameVersion.attr_version
     }
 
-    #[cfg(windows)]
-    pub async fn run_touchup(
-        &self,
-        install_path: &PathBuf,
-        _wine_prefix_path: Option<PathBuf>,
-    ) -> Result<(), ManifestError> {
-        use crate::util::native::NativeError;
-        use tokio::process::Command;
+    fn touchup_path(&self) -> &str {
+        self.touchup.path()
+    }
 
-        let args = self.collect_touchup_args(install_path, self.locale())?;
-        let path = install_path.join(self.touchup.path());
+    fn touchup_parameters(&self) -> &str {
+        &self.touchup.parameters
+    }
 
-        let status = Command::new(&path).args(&args).spawn()?.wait().await?;
+    fn execute_path(&self, trial: bool) -> Option<String> {
+        self.execute_path(trial)
+            .map(std::string::ToString::to_string)
+    }
 
-        if !status.success() {
-            return Err(ManifestError::Native(NativeError::Command(
-                status.code().unwrap_or(0),
-            )));
-        }
-
-        Ok(())
+    fn needs_touchup_on_locate(&self) -> bool {
+        self.buildMetaData()
+            .featureFlags()
+            .attr_forceTouchupInstallerAfterUpdate
+            .eq_ignore_ascii_case("true")
     }
 }

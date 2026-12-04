@@ -1,15 +1,9 @@
 #![allow(non_snake_case)]
 
-use crate::{
-    core::manifest::{
-        ManifestError, bytes_to_string, remove_leading_slash, remove_trailing_backslash,
-        remove_trailing_slash,
-    },
-    util::native::platform_path,
-};
+use crate::core::manifest::{GameManifest, ManifestError, bytes_to_string, remove_leading_slash};
 use derive_getters::Getters;
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Default, Debug, Clone, Deserialize, PartialEq)]
 pub struct PreDiPContentIDs {
@@ -165,10 +159,6 @@ impl PreDiPManifest {
         Ok(quick_xml::de::from_str(&string)?)
     }
 
-    pub fn version(&self) -> &str {
-        &self.attr_gameVersion
-    }
-
     pub fn locale(&self) -> &str {
         self.metadata
             .localeInfo
@@ -183,111 +173,31 @@ impl PreDiPManifest {
             })
             .unwrap_or("en_US")
     }
+}
 
-    fn collect_touchup_args(
-        &self,
-        install_path: &Path,
-        locale: &str,
-    ) -> Result<Vec<String>, ManifestError> {
-        let install_str = platform_path(
-            remove_trailing_backslash(install_path.to_str().ok_or(ManifestError::Decode)?)
-                .replace('/', "\\"),
-        )
-        .to_str()
-        .ok_or(ManifestError::Decode)?
-        .to_string();
-
-        let expanded = self
-            .executable
-            .parameters
-            .replace("{locale}", locale)
-            .replace("{installLocation}", &install_str);
-
-        Self::split_args(&expanded)
+#[async_trait::async_trait]
+impl GameManifest for PreDiPManifest {
+    fn locale(&self) -> &str {
+        self.locale()
     }
 
-    fn split_args(s: &str) -> Result<Vec<String>, ManifestError> {
-        let mut args = Vec::new();
-        let mut current = String::new();
-        let mut in_quotes = false;
-
-        for ch in s.chars() {
-            match ch {
-                '"' => in_quotes = !in_quotes,
-                ' ' if !in_quotes => {
-                    if !current.is_empty() {
-                        args.push(current.clone());
-                        current.clear();
-                    }
-                }
-                _ => current.push(ch),
-            }
-        }
-
-        if in_quotes {
-            // Unterminated quote — malformed manifest
-            return Err(ManifestError::Decode);
-        }
-
-        if !current.is_empty() {
-            args.push(current);
-        }
-
-        Ok(args)
+    fn version(&self) -> &str {
+        &self.attr_gameVersion
     }
 
-    #[cfg(unix)]
-    pub async fn run_touchup(
-        &self,
-        install_path: &PathBuf,
-        wine_prefix_path: Option<PathBuf>,
-    ) -> Result<(), ManifestError> {
-        use crate::unix::{
-            fs::case_insensitive_path,
-            wine::{CommandType, invalidate_mx_wine_registry, run_wine_command},
-        };
-
-        let install_path = PathBuf::from(remove_trailing_slash(
-            install_path.to_str().ok_or(ManifestError::Decode)?,
-        ));
-        let args = self.collect_touchup_args(&install_path, self.locale())?;
-
-        let path = install_path.join(remove_leading_slash(&self.executable.filePath));
-        let path = case_insensitive_path(path).to_string_lossy().to_string();
-        run_wine_command(
-            path.into(),
-            Some(args),
-            None,
-            true,
-            CommandType::Run,
-            &wine_prefix_path.unwrap(),
-        )
-        .await?;
-
-        invalidate_mx_wine_registry().await;
-        Ok(())
+    fn touchup_path(&self) -> &str {
+        remove_leading_slash(&self.executable.filePath)
     }
 
-    #[cfg(windows)]
-    pub async fn run_touchup(
-        &self,
-        install_path: &PathBuf,
-        _wine_prefix_path: Option<PathBuf>,
-    ) -> Result<(), ManifestError> {
-        use crate::util::native::NativeError;
-        use tokio::process::Command;
+    fn touchup_parameters(&self) -> &str {
+        &self.executable.parameters
+    }
 
-        let args = self.collect_touchup_args(install_path, self.locale())?;
-        let path = install_path.join(remove_leading_slash(&self.executable.filePath));
+    fn execute_path(&self, _: bool) -> Option<String> {
+        None // pre-dip games don't have an exe field, usually they put the exe in the "exclude" section for some reason
+    }
 
-        let status = Command::new(&path).args(&args).spawn()?.wait().await?;
-
-        if !status.success() {
-            return Err(ManifestError::Native(NativeError::Command(
-                status.code().unwrap_or(0),
-            )));
-        }
-
-        Ok(())
+    fn needs_touchup_on_locate(&self) -> bool {
+        false // pre-DiP games never had this concept
     }
 }
