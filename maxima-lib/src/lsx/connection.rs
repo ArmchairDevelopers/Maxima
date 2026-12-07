@@ -6,7 +6,8 @@ use regex::Regex;
 use std::{io::ErrorKind, path::PathBuf, sync::LazyLock};
 use sysinfo::{Pid, System};
 use thiserror::Error;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::tcp::OwnedReadHalf;
 use tokio::sync::mpsc::Sender;
 use tokio::{io::AsyncWriteExt, sync::MutexGuard};
 
@@ -167,7 +168,7 @@ pub async fn get_wine_pid(
 }
 
 pub struct Connection {
-    stream: TcpStream,
+    stream: BufReader<OwnedReadHalf>,
     state: ConnectionState,
     tx: Sender<String>,
 }
@@ -175,18 +176,13 @@ pub struct Connection {
 impl Connection {
     pub async fn new(
         maxima_arc: LockedMaxima,
-        mut stream: TcpStream,
+        stream: OwnedReadHalf,
         tx: Sender<String>,
     ) -> Result<Self, LSXConnectionError> {
-        stream.set_nodelay(true)?;
-
         let maxima: MutexGuard<'_, Maxima> = maxima_arc.lock().await;
         let context: &ActiveGameContext = match maxima.playing() {
             Some(ctx) => ctx,
-            None => {
-                stream.shutdown().await?;
-                return Err(LSXConnectionError::GameContext);
-            }
+            None => return Err(LSXConnectionError::GameContext),
         };
 
         // The PID system is mainly for Kyber injection
@@ -240,7 +236,11 @@ impl Connection {
             pid: pid.unwrap_or(0),
         };
 
-        Ok(Self { stream, state, tx })
+        Ok(Self {
+            stream: BufReader::new(stream),
+            state,
+            tx,
+        })
     }
 
     // Initialization
@@ -259,12 +259,6 @@ impl Connection {
         Ok(())
     }
 
-    pub async fn write_message(&mut self, message: String) -> Result<(), LSXConnectionError> {
-        self.stream.write_all(message.as_bytes()).await?;
-        let _ = self.stream.flush().await;
-        Ok(())
-    }
-
     pub async fn queue_message(&mut self, message: LSX) -> Result<(), LSXConnectionError> {
         let mut str = quick_xml::se::to_string(&message)?;
         debug!("Queuing LSX Message: {}", str);
@@ -279,20 +273,16 @@ impl Connection {
     }
 
     pub async fn read_incoming_messages(&mut self) -> Result<(), LSXConnectionError> {
-        self.stream.readable().await?;
-        let mut buffer = [0; 1024 * 8];
-        let n = match self.stream.try_read(&mut buffer) {
-            Ok(0) => return Err(LSXConnectionError::Closed),
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-
-        let trimmed_buffer = &buffer[..(n - 1)];
+        let mut buffer = Vec::new();
+        let n = self.stream.read_until(b'\0', &mut buffer).await?;
+        if n == 0 {
+            return Err(LSXConnectionError::Closed);
+        }
+        let frame = &buffer[..n - 1];
         let message = if let EncryptionState::Enabled(key) = self.state.encryption {
-            simple_decrypt(trimmed_buffer, &key)
+            simple_decrypt(frame, &key)
         } else {
-            String::from_utf8_lossy(trimmed_buffer).trim().to_owned()
+            String::from_utf8_lossy(frame).trim().to_owned()
         };
 
         for mat in LSX_PATTERN.find_iter(message.as_str()) {
