@@ -1,11 +1,17 @@
 #![allow(non_snake_case)]
 
-use log::debug;
+use log::{debug, error, warn};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2_const::Sha256;
+use sha2::{Digest, Sha256};
+use std::fmt;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::time::{Instant, sleep};
 
 use derive_builder::Builder;
 use derive_getters::Getters;
@@ -47,6 +53,12 @@ pub enum ServiceLayerError {
     #[error("HTTP {status_code:?}: `{message}`")]
     Http {
         status_code: StatusCode,
+        message: String,
+    },
+    #[error("Rate-limited or forbidden on `{operation}` after {retries} retries: `{message}`")]
+    RateLimit {
+        operation: String,
+        retries: u32,
         message: String,
     },
     #[error("GraphQL error in operation `{operation}`: `{error:?}`")]
@@ -98,20 +110,22 @@ pub struct ServiceLayerGraphQLRequest {
 macro_rules! load_graphql_request {
     ($type:ident, $operation:expr, $key:expr) => {{
         let content = include_str!(concat!("graphql/", $operation, ".gql"));
-        let hash = Sha256::new().update(content.as_bytes()).finalize();
+        let mut hash = Sha256::new();
+        hash.update(content.as_bytes());
+        let result = hash.finalize();
         ServiceLayerGraphQLRequest {
             query: content,
             operation: $operation,
             key: $key,
-            hash,
+            hash: result.into(),
             r#type: ServiceLayerRequestType::$type,
         }
     }};
 }
 
 macro_rules! define_graphql_request {
-    ($type:ident, $operation:expr, $key:expr) => { paste::paste! {
-        pub const [<SERVICE_REQUEST_ $operation:upper>]: &ServiceLayerGraphQLRequest = &load_graphql_request!($type, stringify!($operation), stringify!($key));
+    ($type:ident, $operation:expr, $key:expr) => { pastey::paste! {
+        pub static [<SERVICE_REQUEST_ $operation:upper>]: LazyLock<ServiceLayerGraphQLRequest> = LazyLock::new(|| load_graphql_request!($type, stringify!($operation), stringify!($key)));
     }}
 }
 
@@ -136,6 +150,9 @@ define_graphql_request!(ContentfulProxy, GetHeroBackgroundImage, gameHubCollecti
 pub struct ServiceLayerClient {
     auth: LockedAuthStorage,
     client: Client,
+    semaphore: Arc<Semaphore>,
+    last_request: Arc<Mutex<Option<Instant>>>,
+    min_request_interval: Duration,
 }
 
 impl ServiceLayerClient {
@@ -143,7 +160,15 @@ impl ServiceLayerClient {
         Self {
             auth,
             client: Client::new(),
+            semaphore: Arc::new(Semaphore::new(3)),
+            last_request: Arc::new(Mutex::new(None)),
+            min_request_interval: Duration::from_millis(100),
         }
+    }
+
+    /// Exposes the underlying `reqwest::Client`
+    pub fn client(&self) -> &Client {
+        &self.client
     }
 
     pub async fn request<T, R>(
@@ -166,6 +191,87 @@ impl ServiceLayerClient {
     }
 
     async fn request2<T, R>(
+        &self,
+        operation: &ServiceLayerGraphQLRequest,
+        variables: T,
+        full_query: bool,
+    ) -> Result<R, ServiceLayerError>
+    where
+        T: Serialize,
+        R: for<'a> Deserialize<'a>,
+    {
+        const MAX_RETRIES: u32 = 3;
+        const BASE_DELAY_MS: u64 = 500;
+
+        let _permit = self
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|_| ServiceLayerError::Http {
+                status_code: StatusCode::INTERNAL_SERVER_ERROR,
+                message: "semaphore closed".to_string(),
+            })?;
+
+        // Enforce minimum interval between requests without holding a lock across await
+        let wait = {
+            let mut last = self.last_request.lock().await;
+            let now = Instant::now();
+            let wait = last.map(|instant| {
+                let elapsed = instant.elapsed();
+                if elapsed < self.min_request_interval {
+                    self.min_request_interval - elapsed
+                } else {
+                    Duration::ZERO
+                }
+            });
+            *last = Some(now + wait.unwrap_or(Duration::ZERO));
+            wait
+        };
+        if let Some(duration) = wait
+            && duration > Duration::ZERO
+        {
+            sleep(duration).await;
+        }
+
+        let mut last_error = None;
+
+        for attempt in 0..=MAX_RETRIES {
+            match self.do_request(operation, &variables, full_query).await {
+                Ok(res) => return Ok(res),
+                Err(err) => {
+                    let should_retry = matches!(
+                        &err,
+                        ServiceLayerError::Http { status_code, .. }
+                            if *status_code == StatusCode::TOO_MANY_REQUESTS
+                    );
+
+                    if should_retry && attempt < MAX_RETRIES {
+                        let delay = Duration::from_millis(BASE_DELAY_MS * 2u64.pow(attempt));
+                        warn!(
+                            "Request `{}` returned {}; waiting {:?} before retry {}/{}",
+                            operation.operation,
+                            match &err {
+                                ServiceLayerError::Http { status_code, .. } =>
+                                    status_code.to_string(),
+                                _ => "error".to_string(),
+                            },
+                            delay,
+                            attempt + 1,
+                            MAX_RETRIES
+                        );
+                        sleep(delay).await;
+                        last_error = Some(err);
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| ServiceLayerError::NoData))
+    }
+
+    async fn do_request<T, R>(
         &self,
         operation: &ServiceLayerGraphQLRequest,
         variables: T,
@@ -234,44 +340,43 @@ impl ServiceLayerClient {
         );
 
         let result = serde_json::from_str::<Value>(text.as_str())?;
-        let errors = result.get("errors");
-        if let Some(errors) = errors {
-            let errors = errors.as_array().unwrap();
-            let error = if let Value::Object(o) = &errors[0] {
-                o
-            } else {
-                return Err(ServiceLayerError::GraphQL {
-                    operation: operation.operation.to_string(),
-                    error: None,
-                });
-            };
+        if let Some(errors) = result.get("errors") {
+            let message = errors
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.get("message"))
+                .and_then(|msg| msg.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| errors.to_string());
 
             return Err(ServiceLayerError::GraphQL {
                 operation: operation.operation.to_string(),
-                error: if let Some(error) = error.get("message") {
-                    Some(error.to_string())
-                } else {
-                    None
-                },
+                error: Some(message),
             });
         }
 
         let data = result
             .get("data")
             .ok_or(ServiceLayerError::NoData)?
-            .as_object()
-            .ok_or(ServiceLayerError::NoData)?
             .get(operation.key)
-            .ok_or(ServiceLayerError::NoData)?
-            .to_owned();
-
-        Ok(serde_json::from_value::<R>(data)?)
+            .ok_or_else(|| ServiceLayerError::MissingField)?
+            .clone();
+        Ok(serde_json::from_value::<R>(data).map_err(|err| {
+            error!(
+                "Failed to deserialize response for operation `{}` (key `{}`): {}. Response data: {}",
+                operation.operation,
+                operation.key,
+                err,
+                result.get("data").unwrap_or(&Value::Null)
+            );
+            err
+        })?)
     }
 }
 
 macro_rules! service_layer_type {
     ($name:ident, { $($field:tt)* }) => {
-        paste::paste! {
+        pastey::paste! {
             #[derive(Clone, Debug, Serialize, Deserialize, Getters, Builder)]
             #[serde(rename_all = "camelCase")]
             #[repr(C)]
@@ -284,7 +389,7 @@ macro_rules! service_layer_type {
 
 macro_rules! service_layer_enum {
     ($name:ident, { $($field:tt)* }) => {
-        paste::paste! {
+        pastey::paste! {
             #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
             #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
             #[repr(C)]
@@ -428,6 +533,7 @@ service_layer_enum!(OwnershipMethod, {
     SteamSubscription,
     Epic,
     EpicVault,
+    // Might even have Amazon Luna as "Luna" but since i've never seen any request like it yet...
 });
 
 service_layer_enum!(OwnershipStatus, {
@@ -505,12 +611,12 @@ service_layer_enum!(DownloadType, {
     None,
 });
 
-impl ServiceDownloadType {
-    pub fn to_string(&self) -> String {
+impl fmt::Display for ServiceDownloadType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ServiceDownloadType::Staged => "Staged".to_owned(),
-            ServiceDownloadType::Live => "Live".to_owned(),
-            ServiceDownloadType::None => "None".to_owned(),
+            ServiceDownloadType::Staged => write!(f, "Staged"),
+            ServiceDownloadType::Live => write!(f, "Live"),
+            ServiceDownloadType::None => write!(f, "None"),
         }
     }
 }
@@ -523,19 +629,21 @@ service_layer_type!(AvailableBuild, {
     build_live_date: Option<String>,
 });
 
-impl ServiceAvailableBuild {
-    pub fn to_string(&self) -> String {
-        let mut str = self.game_version.to_owned().unwrap_or("UnkVer".to_owned());
+impl ServiceAvailableBuild {}
+
+impl fmt::Display for ServiceAvailableBuild {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.game_version.as_deref().unwrap_or("UnkVer"))?;
 
         if let Some(download_type) = &self.download_type {
-            str += &("/".to_owned() + &*download_type.to_string());
+            write!(f, "/{download_type}")?;
         }
 
         if let Some(build_live_date) = &self.build_live_date {
-            str += &(" - ".to_owned() + build_live_date);
+            write!(f, " - {build_live_date}")?;
         }
 
-        str
+        Ok(())
     }
 }
 

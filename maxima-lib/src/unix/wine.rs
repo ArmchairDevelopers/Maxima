@@ -1,17 +1,18 @@
+use regex::Regex;
+use std::ffi::OsString;
+use std::fs::create_dir_all;
+use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::{
     collections::HashMap,
     env,
     ffi::OsStr,
-    fs::{create_dir_all, remove_dir_all, remove_file, File},
+    fs::remove_dir_all,
     io::Read,
-    path::PathBuf,
     process::{ExitStatus, Stdio},
 };
 
-use flate2::read::GzDecoder;
-use lazy_static::lazy_static;
 use log::{info, warn};
-use regex::Regex;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tar::Archive;
@@ -22,15 +23,10 @@ use tokio::{
 };
 use xz2::read::XzDecoder;
 
-use crate::util::{
-    github::{fetch_github_release, fetch_github_releases, github_download_asset, GithubRelease},
-    native::{maxima_dir, DownloadError, NativeError, SafeParent, SafeStr, WineError},
-    registry::RegistryError,
+use crate::{
+    gameinfo::load_game_info_from_json,
+    util::native::{DownloadError, NativeError, SafeParent, SafeStr, WineError, maxima_dir},
 };
-
-lazy_static! {
-    static ref PROTON_PATTERN: Regex = Regex::new(r"GE-Proton\d+-\d+\.tar\.gz").unwrap();
-}
 
 // A Proton verb to use
 pub enum CommandType {
@@ -65,18 +61,39 @@ pub(crate) struct LutrisRuntime {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Versions {
-    proton: String,
     eac_runtime: String,
     umu: String,
 }
 
-/// Returns internal prtoton pfx path
-pub fn wine_prefix_dir() -> Result<PathBuf, NativeError> {
-    Ok(maxima_dir()?.join("wine/prefix"))
+/// Returns internal proton pfx path
+pub fn wine_prefix_dir(slug: &str) -> Result<PathBuf, NativeError> {
+    let game_install_info = load_game_info_from_json(slug).unwrap();
+    let prefix_path = game_install_info.wine_prefix().unwrap();
+
+    if !prefix_path.exists() {}
+    if let Err(err) = create_dir_all(&prefix_path) {
+        warn!(
+            "Failed to create wine prefix directory at {:?}: {}",
+            prefix_path, err
+        );
+        return Err(NativeError::Io(err));
+    }
+    Ok(prefix_path)
 }
 
-pub fn proton_dir() -> Result<PathBuf, NativeError> {
-    Ok(maxima_dir()?.join("wine/proton"))
+pub fn proton_dir() -> Result<OsString, NativeError> {
+    if let Ok(path) = env::var("MAXIMA_UMU_PROTONPATH") {
+        let path = PathBuf::from(path);
+        if path.exists() {
+            return Ok(path.into());
+        } else {
+            warn!(
+                "MAXIMA_UMU_PROTONPATH is set to {} but it doesn't exist",
+                path.display()
+            );
+        }
+    }
+    Ok("GE-Proton".into())
 }
 
 pub fn wine_dir() -> Result<PathBuf, NativeError> {
@@ -87,8 +104,21 @@ pub fn eac_dir() -> Result<PathBuf, NativeError> {
     Ok(maxima_dir()?.join("wine/eac_runtime"))
 }
 
-pub fn umu_bin() -> Result<PathBuf, NativeError> {
-    Ok(maxima_dir()?.join("wine/umu/umu-run"))
+pub fn umu_script_path() -> Result<PathBuf, NativeError> {
+    if let Ok(path) = env::var("MAXIMA_UMU_LOCATION") {
+        Ok(PathBuf::from(path))
+    } else if let Ok(path) = which::which("umu-run") {
+        Ok(path)
+    } else {
+        Ok(maxima_dir()?.join("wine/umu/umu-run"))
+    }
+}
+
+fn umu_gameid() -> Result<String, NativeError> {
+    if let Ok(gameid) = env::var("MAXIMA_UMU_GAMEID") {
+        return Ok(gameid);
+    }
+    Ok("umu-0".to_string())
 }
 
 fn versions() -> Result<Versions, NativeError> {
@@ -107,26 +137,7 @@ fn set_versions(versions: Versions) -> Result<(), NativeError> {
     Ok(())
 }
 
-pub(crate) async fn check_wine_validity() -> Result<bool, NativeError> {
-    if !proton_dir()?.exists() {
-        return Ok(false);
-    }
-
-    let version = versions()?.proton;
-
-    let release = get_wine_release();
-    if let Err(err) = release {
-        if !version.is_empty() {
-            warn!("Failed to check wine release, rate limited?");
-            return Ok(true);
-        }
-
-        return Err(NativeError::Wine(err));
-    }
-
-    Ok(version == release?.tag_name)
-}
-
+#[cfg(target_os = "linux")]
 pub(crate) async fn get_lutris_runtimes() -> Result<Vec<LutrisRuntime>, WineError> {
     let client = reqwest::Client::builder()
         .user_agent("ArmchairDevelopers/Maxima")
@@ -148,7 +159,7 @@ pub(crate) async fn check_runtime_validity(
         _ => {
             return Err(NativeError::Wine(WineError::UnimplementedRuntime(
                 key.to_string(),
-            )))
+            )));
         }
     };
     let path = wine_dir()?.join(key);
@@ -179,24 +190,22 @@ pub(crate) async fn install_runtime(
         _ => {
             return Err(NativeError::Wine(WineError::UnimplementedRuntime(
                 key.to_string(),
-            )))
+            )));
         }
     };
 
-    let res = match ureq::get(&runtime.url)
-        .set("User-Agent", "ArmchairDevelopers/Maxima")
-        .call()
-    {
-        Err(err) => return Err(NativeError::Download(DownloadError::Request1(err))),
-        Ok(res) => res,
-    };
+    let res = reqwest::Client::new()
+        .get(&runtime.url)
+        .header("User-Agent", "ArmchairDevelopers/Maxima")
+        .send()
+        .await
+        .map_err(DownloadError::from)?;
 
     if res.status() != StatusCode::OK {
         return Err(NativeError::Download(DownloadError::Http(key.to_string())));
     }
 
-    let mut body: Vec<u8> = vec![];
-    res.into_reader().read_to_end(&mut body)?;
+    let body = res.bytes().await.map_err(DownloadError::from)?;
 
     if path.exists() {
         remove_dir_all(&path)?;
@@ -218,58 +227,32 @@ pub(crate) async fn install_runtime(
     set_versions(versions)
 }
 
-fn get_wine_release() -> Result<GithubRelease, WineError> {
-    let releases = fetch_github_releases("GloriousEggroll", "proton-ge-custom")?;
-
-    let mut release = None;
-    for r in releases {
-        if r.tag_name.ends_with("LoL") {
-            continue;
-        }
-
-        release = Some(r);
-        break;
-    }
-
-    release.ok_or(WineError::Fetch)
-}
-
+#[cfg(target_os = "linux")]
 pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
-    arg: T,
+    arg: OsString,
     args: Option<I>,
     cwd: Option<PathBuf>,
     want_output: bool,
     command_type: CommandType,
+    proton_prefix_path: &PathBuf,
 ) -> Result<String, NativeError> {
-    let proton_path = proton_dir()?;
-    let proton_prefix_path = wine_prefix_dir()?;
-    let eac_path = eac_dir()?;
-    let umu_bin = umu_bin()?;
+    let umu_script_path = umu_script_path()?;
 
-    let wine_path =
-        env::var("MAXIMA_WINE_COMMAND").unwrap_or_else(|_| umu_bin.to_string_lossy().to_string());
+    info!("Wine Prefix: {:?}", proton_prefix_path);
 
     // Create command with all necessary wine env variables
-    let mut binding = Command::new(wine_path.clone());
+    let mut binding = Command::new(umu_script_path.clone());
     let mut child = binding
         .env("WINEPREFIX", proton_prefix_path)
-        .env("GAMEID", "umu-0")
+        .env("GAMEID", umu_gameid()?)
         .env("PROTON_VERB", &command_type.to_string())
-        .env("PROTONPATH", proton_path)
+        .env("PROTONPATH", proton_dir()?)
         .env("STORE", "ea")
-        .env("PROTON_EAC_RUNTIME", eac_path)
+        .env("PROTON_EAC_RUNTIME", eac_dir()?)
         .env("UMU_ZENITY", "1")
         .env("WINEDEBUG", "fixme-all")
         .env("LD_PRELOAD", "") // Fixes some log errors for some games
-        .arg(arg);
-
-    if !wine_path.ends_with("umu-run") {
-        // wsock32 is used as a proxy for Northstar (Titanfall 2). TODO: provide user-facing option for this!
-        child = child.env(
-            "WINEDLLOVERRIDES",
-            "CryptBase,wsock32,bcrypt,dxgi,d3d11,d3d12,d3d12core=n,b;winemenubuilder.exe=d",
-        );
-    }
+        .arg(&arg);
 
     if let Some(arguments) = args {
         child = child.args(arguments);
@@ -282,6 +265,7 @@ pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     let status: ExitStatus;
     let mut output_str = String::new();
 
+    info!("Running command: {:?}", child);
     if want_output {
         let output = child
             .stdout(Stdio::piped())
@@ -304,53 +288,7 @@ pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
     Ok(output_str.to_string())
 }
 
-pub(crate) async fn install_wine() -> Result<(), NativeError> {
-    let release = get_wine_release()?;
-    let asset = match release
-        .assets
-        .iter()
-        .find(|x| PROTON_PATTERN.captures(&x.name).is_some())
-    {
-        Some(asset) => asset,
-        None => return Err(NativeError::Wine(WineError::Fetch)),
-    };
-
-    let dir = maxima_dir()?.join("downloads");
-    create_dir_all(&dir)?;
-
-    let path = dir.join(&asset.name);
-    github_download_asset(asset, &path)?;
-    extract_wine(&path)?;
-
-    let mut versions = versions()?;
-    versions.proton = release.tag_name;
-    set_versions(versions)?;
-
-    if let Err(err) = remove_file(&path) {
-        warn!("Failed to delete {:?} - {:?}", path, err);
-    }
-
-    let _ = run_wine_command("", None::<[&str; 0]>, None, false, CommandType::Run).await;
-
-    Ok(())
-}
-
-fn extract_wine(archive_path: &PathBuf) -> Result<(), NativeError> {
-    info!("Extracting proton...");
-
-    let dir = proton_dir()?;
-    if dir.exists() {
-        remove_dir_all(&dir)?;
-    }
-
-    create_dir_all(&dir)?;
-
-    let archive_file = File::open(archive_path)?;
-    let archive_decoder = GzDecoder::new(archive_file);
-    let archive = Archive::new(archive_decoder);
-    extract_archive(dir, archive)
-}
-
+#[cfg(target_os = "linux")]
 fn extract_archive<R: Read + Sized>(
     dir: PathBuf,
     mut archive: Archive<R>,
@@ -376,7 +314,7 @@ fn extract_archive<R: Read + Sized>(
     Ok(())
 }
 
-pub async fn setup_wine_registry() -> Result<(), NativeError> {
+pub async fn setup_wine_registry(slug: &str) -> Result<(), NativeError> {
     let mut reg_content = "Windows Registry Editor Version 5.00\n\n".to_string();
     // This supports text values only at the moment
     // if you need a dword - implement it
@@ -403,6 +341,10 @@ pub async fn setup_wine_registry() -> Result<(), NativeError> {
                 ("ClientPath", "C:/Windows/System32/conhost.exe"),
             ],
         ),
+        (
+            "HKEY_LOCAL_MACHINE\\Software\\Wow6432Node\\Origin",
+            &[("ClientPath", "C:/Windows/System32/conhost.exe")],
+        ),
     ];
 
     for (key, values) in entries.into_iter() {
@@ -422,11 +364,12 @@ pub async fn setup_wine_registry() -> Result<(), NativeError> {
     }
 
     run_wine_command(
-        "regedit",
+        "regedit".into(),
         Some(vec![path.safe_str()?]),
         None,
         false,
         CommandType::Run,
+        &wine_prefix_dir(slug).unwrap(),
     )
     .await?;
 
@@ -437,9 +380,8 @@ pub async fn setup_wine_registry() -> Result<(), NativeError> {
 
 pub type WineRegistry = HashMap<String, String>;
 
-lazy_static! {
-    static ref MX_WINE_REGISTRY: Mutex<WineRegistry> = Mutex::new(WineRegistry::new());
-}
+static MX_WINE_REGISTRY: LazyLock<Mutex<WineRegistry>> =
+    LazyLock::new(|| Mutex::new(WineRegistry::new()));
 
 async fn parse_wine_registry(file_path: &str) -> WineRegistry {
     let mut registry_map = MX_WINE_REGISTRY.lock().await;
@@ -475,8 +417,11 @@ async fn parse_wine_registry(file_path: &str) -> WineRegistry {
     registry_map.clone()
 }
 
-pub async fn parse_mx_wine_registry() -> Result<WineRegistry, NativeError> {
-    let path = wine_prefix_dir()?.join("system.reg");
+pub async fn parse_mx_wine_registry(slug: &str) -> Result<WineRegistry, NativeError> {
+    let path = wine_prefix_dir(slug)
+        .unwrap()
+        .join("pfx")
+        .join("system.reg");
     if !path.exists() {
         return Ok(HashMap::new());
     }
@@ -486,30 +431,4 @@ pub async fn parse_mx_wine_registry() -> Result<WineRegistry, NativeError> {
 
 pub async fn invalidate_mx_wine_registry() {
     MX_WINE_REGISTRY.lock().await.clear();
-}
-
-fn normalize_key(key: &str) -> String {
-    let lower_key = key.to_lowercase();
-    if lower_key.starts_with("hkey_local_machine\\") {
-        lower_key
-            .trim_start_matches("hkey_local_machine\\")
-            .to_string()
-    } else {
-        lower_key
-    }
-}
-
-pub async fn get_mx_wine_registry_value(query_key: &str) -> Result<Option<String>, RegistryError> {
-    let registry_map = parse_mx_wine_registry().await?;
-    let normalized_query_key = normalize_key(query_key);
-
-    let value = if let Some(value) = registry_map.get(&normalized_query_key) {
-        Some(value.clone())
-    } else {
-        let wow6432_query_key =
-            normalized_query_key.replace("software\\", "software\\wow6432node\\");
-        registry_map.get(&wow6432_query_key).cloned()
-    };
-
-    Ok(value.map(|x| x.replace("Z:", "").replace("\\", "/")))
 }

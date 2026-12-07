@@ -2,7 +2,7 @@ use crate::util::hash::hash_fnv1a;
 use gethostname::gethostname;
 use hex::ToHex;
 use regex::Regex;
-use ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
+use sha1::{Digest, Sha1};
 use std::arch::x86_64::CpuidResult;
 use thiserror::Error;
 
@@ -53,17 +53,16 @@ pub enum HardwareHashError {
 
 impl HardwareInfo {
     #[cfg(windows)]
-    pub fn new(version: u32) -> Self {
+    pub fn new(version: u32, _slug: Option<&str>) -> Self {
         use std::collections::HashMap;
 
         use log::warn;
-        use wmi::{COMLibrary, FilterValue, WMIConnection};
+        use wmi::{FilterValue, WMIConnection};
 
         use crate::util::wmi_utils;
 
         let wmi_thread = std::thread::spawn(move || {
-            let com_con = COMLibrary::new().unwrap();
-            let wmi_con = WMIConnection::new(com_con).unwrap();
+            let wmi_con = WMIConnection::new().unwrap();
 
             let os_data: Vec<wmi_utils::Win32OperatingSystem> = wmi_con.query().unwrap();
             let bios_data: Vec<wmi_utils::Win32BIOS> = wmi_con.query().unwrap();
@@ -93,34 +92,34 @@ impl HardwareInfo {
 
         let mut board_manufacturer = "Microsoft Corporation";
         let mut board_sn = "None";
-        if let Some(board_info) = board_data.get(0) {
+        if let Some(board_info) = board_data.first() {
             board_manufacturer = board_info.manufacturer.as_str();
             board_sn = board_info.serial_number.as_str();
         }
 
         let mut bios_manufacturer = "Microsoft Corporation";
         let mut bios_sn = "None";
-        if let Some(bios_info) = bios_data.get(0) {
+        if let Some(bios_info) = bios_data.first() {
             bios_manufacturer = bios_info.manufacturer.as_str();
             bios_sn = bios_info.serial_number.as_str();
         }
 
         let mut os_install_date = "1970-01-0100:00:00.000000000+0000";
         let mut os_sn = "None";
-        if let Some(os_info) = os_data.get(0) {
+        if let Some(os_info) = os_data.first() {
             os_install_date = os_info.install_date.as_str();
             os_sn = os_info.serial_number.as_str();
         }
 
         let mut disk_sn = "None";
-        if let Some(disk_info) = disk_data.get(0) {
+        if let Some(disk_info) = disk_data.first() {
             disk_sn = disk_info.serial_number.as_str();
         }
 
         let volume_sn = format!("{:08x}", get_c_drive_volume_serial());
 
         let mut gpu_pnp_id: Option<String> = None;
-        if let Some(gpu_info) = gpu_data.get(0) {
+        if let Some(gpu_info) = gpu_data.first() {
             let device_id = &gpu_info.pnp_device_id;
             let device_id =
                 device_id[..device_id.rfind('\\').unwrap_or(device_id.len())].to_string();
@@ -149,7 +148,7 @@ impl HardwareInfo {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn new(version: u32) -> Self {
+    pub fn new(version: u32, slug: Option<&str>) -> Self {
         use std::{fs, path::Path, process::Command};
 
         let board_manufacturer = match fs::read_to_string("/sys/class/dmi/id/board_vendor") {
@@ -167,7 +166,7 @@ impl HardwareInfo {
         };
 
         let bios_sn = String::from("Serial number");
-        let os_install_date = get_root_creation_str();
+        let os_install_date = get_root_creation_str(slug);
         let os_sn = String::from("00330-50000-00000-AAOEM");
 
         let mut gpu_pnp_id: Option<String> = None;
@@ -246,11 +245,11 @@ impl HardwareInfo {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn new(version: u32) -> Self {
+    pub fn new(version: u32, slug: Option<&str>) -> Self {
         use std::process::Command;
 
         use smbioslib::{
-            table_load_from_device, SMBiosBaseboardInformation, SMBiosSystemInformation,
+            SMBiosBaseboardInformation, SMBiosSystemInformation, table_load_from_device,
         };
 
         use crate::util::system_profiler_utils::SPDisplaysDataType;
@@ -273,7 +272,7 @@ impl HardwareInfo {
             bios_sn = bios.serial_number().to_string();
         }
 
-        let os_install_date = get_root_creation_str();
+        let os_install_date = get_root_creation_str(slug);
         let mut os_sn = String::from("None");
         if let Some(uuid) = bios_data.and_then(|bios| bios.uuid()) {
             os_sn = uuid.to_string();
@@ -282,7 +281,8 @@ impl HardwareInfo {
         let mut gpu_pnp_id: Option<String> = None;
         let output = Command::new("system_profiler")
             .args(["SPDisplaysDataType", "-json"])
-            .output().unwrap();
+            .output()
+            .unwrap();
         if output.status.success() {
             let json = String::from_utf8_lossy(&output.stdout);
             let result: SPDisplaysDataType = serde_json::from_str(&json).unwrap();
@@ -298,7 +298,10 @@ impl HardwareInfo {
         }
 
         let mut disk_sn = String::from("None");
-        let output = Command::new("diskutil").args(["info", "/"]).output().unwrap();
+        let output = Command::new("diskutil")
+            .args(["info", "/"])
+            .output()
+            .unwrap();
         // Check if the command was successful
         if output.status.success() {
             // Convert the output bytes to a UTF-8 string
@@ -348,8 +351,8 @@ impl HardwareInfo {
     pub fn get_cpu_details() -> CpuDetails {
         use core::arch::x86_64::__cpuid;
 
-        let m = unsafe { __cpuid(0) };
-        let flags = unsafe { __cpuid(1) };
+        let m = { __cpuid(0) };
+        let flags = { __cpuid(1) };
 
         let mut man = Vec::new();
         for val in [m.ebx, m.edx, m.ecx] {
@@ -360,7 +363,7 @@ impl HardwareInfo {
 
         let mut brand_name = Vec::with_capacity(47);
         'outer: for eax in [0x80000002, 0x80000003, 0x80000004] {
-            let part = unsafe { __cpuid(eax) };
+            let part = { __cpuid(eax) };
             for val in [part.eax, part.ebx, part.ecx, part.edx] {
                 for b in val.to_ne_bytes() {
                     if b == 0 {
@@ -456,11 +459,12 @@ impl HardwareInfo {
             final_data.push(';');
         }
         log::debug!("Hardware hash string \"{}\"", final_data);
-        let digest = ring::digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, final_data.as_bytes());
+        let mut hasher = Sha1::new();
+        hasher.update(final_data.as_bytes());
+        let digest = hasher.finalize();
         if self.version < 4 {
             // they fucked up the format and used :x instead of :02x
             digest
-                .as_ref()
                 .iter()
                 .map(|byte| format!("{:x}", byte))
                 .collect::<Vec<String>>()
@@ -472,22 +476,23 @@ impl HardwareInfo {
 }
 
 #[cfg(unix)]
-fn get_root_creation_str() -> String {
+fn get_root_creation_str(slug: Option<&str>) -> String {
+    //Option for slug incase of PCSign
     use crate::unix::wine::wine_prefix_dir;
-    use chrono::{TimeZone, Utc};
+    use chrono::DateTime;
     use std::{fs, os::unix::fs::MetadataExt};
 
     let date_str = String::from("1970010100:00:00.000000000+0000");
-    let wine_prefix = wine_prefix_dir();
-    if wine_prefix.is_err() {
-        return date_str;
-    }
-    let wine_prefix = wine_prefix.unwrap();
-    let date_str = match fs::metadata(wine_prefix.join("drive_c")) {
+    let wine_prefix = match slug {
+        Some(slug) => wine_prefix_dir(slug).unwrap(),
+        None => return date_str,
+    };
+    let date_str = match fs::metadata(wine_prefix.join("pfx").join("drive_c")) {
         Ok(metadata) => {
             let nsec = (metadata.mtime_nsec() / 1_000_000) * 1_000_000;
             // Convert Unix timestamp to a DateTime
-            let datetime = Utc.timestamp_nanos((metadata.mtime() * 1_000_000_000) + nsec);
+            let datetime =
+                DateTime::from_timestamp_nanos((metadata.mtime() * 1_000_000_000) + nsec);
             // Format the DateTime
             return datetime.format("%Y%m%d%H%M%S%.6f+000").to_string();
         }
@@ -549,10 +554,9 @@ fn extract_diskutil_volume_uuid(output: &str) -> Option<&str> {
 #[cfg(target_os = "windows")]
 fn get_c_drive_volume_serial() -> u32 {
     use std::ptr;
-    use winapi::shared::minwindef::DWORD;
-    use winapi::um::fileapi::GetVolumeInformationW;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
 
-    let mut serial: DWORD = 0;
+    let mut serial: u32 = 0;
     let res = unsafe {
         GetVolumeInformationW(
             "C:\\"
@@ -585,7 +589,7 @@ fn get_ea_mac_address() -> Option<String> {
 
     match mac {
         Some(address) => {
-            let mac = hex::encode(&address.bytes());
+            let mac = hex::encode(address.bytes());
             Some("$".to_owned() + &mac)
         }
         None => None,

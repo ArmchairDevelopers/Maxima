@@ -1,9 +1,9 @@
 use crate::{
     core::service_layer::{
-        ServiceAddonSearchRequestBuilder, ServiceAddonSearchResultRoot, SERVICE_REQUEST_ADDONSEARCH,
+        SERVICE_REQUEST_ADDONSEARCH, ServiceAddonSearchRequestBuilder, ServiceAddonSearchResultRoot,
     },
     lsx::{
-        connection::LockedConnectionState,
+        connection::ConnectionState,
         request::LSXRequestError,
         types::{LSXOffer, LSXQueryOffers, LSXQueryOffersResponse, LSXResponseType},
     },
@@ -11,7 +11,7 @@ use crate::{
 };
 
 pub async fn handle_query_offers_request(
-    conn: LockedConnectionState,
+    conn: &mut ConnectionState,
     request: LSXQueryOffers,
 ) -> Result<Option<LSXResponseType>, LSXRequestError> {
     let mut rtn: Vec<LSXOffer> = Vec::new();
@@ -22,12 +22,11 @@ pub async fn handle_query_offers_request(
         String::new()
     };
 
-    let mut conn = conn.write().await;
-    let maxima = conn.maxima().await;
+    let maxima = conn.maxima().lock().await;
     let offers: ServiceAddonSearchResultRoot = maxima
         .service_layer()
         .request(
-            SERVICE_REQUEST_ADDONSEARCH,
+            &SERVICE_REQUEST_ADDONSEARCH,
             ServiceAddonSearchRequestBuilder::default()
                 .platform(String::new())
                 .category_id(category)
@@ -48,19 +47,19 @@ pub async fn handle_query_offers_request(
             attr_InventoryAvailable: 0,
             attr_PurchaseDate: "0000-00-00T00:00:00".to_string(),
             attr_DownloadSize: 0,
-            attr_bCanPurchase: offer.user_can_purchase().clone(),
+            attr_bCanPurchase: *offer.user_can_purchase(),
             attr_Price: offer.list_price().to_string(),
             attr_Type: offer.origin_display_type().to_string(),
             attr_LocalizedOriginalPrice: offer.display_price().to_string(),
             attr_InventoryCap: 0,
             attr_Description: offer.long_description().to_string(),
-            attr_bHidden: !offer.is_published().clone(),
+            attr_bHidden: !*offer.is_published(),
             attr_PlayableDate: offer.published_date().to_string(),
             attr_Name: offer.display_name().to_string(),
             attr_ImageId: String::new(),
-            attr_bIsDiscounted: offer.is_discount().clone(),
+            attr_bIsDiscounted: *offer.is_discount(),
             attr_OfferId: offer.offer_id().clone(),
-            attr_bIsOwned: offer.is_owned().clone(),
+            attr_bIsOwned: *offer.is_owned(),
         })
     }
 

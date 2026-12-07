@@ -1,10 +1,10 @@
 use crate::{
+    BackendStallState, GameDetails, GameDetailsWrapper, MaximaEguiApp,
     bridge_thread::{self, BackendError},
     views::downloads_view::QueuedDownload,
-    BackendStallState, GameDetails, GameDetailsWrapper, MaximaEguiApp,
 };
-use log::{error, info, warn};
-use std::sync::mpsc::TryRecvError;
+use log::{info, warn};
+use tokio::sync::mpsc::error::TryRecvError;
 
 pub fn frontend_processor(app: &mut MaximaEguiApp, ctx: &egui::Context) {
     puffin::profile_function!();
@@ -29,14 +29,14 @@ pub fn frontend_processor(app: &mut MaximaEguiApp, ctx: &egui::Context) {
                         app.user_name = res.you.display_name().clone();
                         app.user_id = res.you.id().clone();
                         app.backend_state = BackendStallState::BingChilling;
-                        app.backend
+                        let _ = app
+                            .backend
                             .backend_commander
-                            .send(bridge_thread::MaximaLibRequest::GetGamesRequest)
-                            .unwrap();
-                        app.backend
+                            .send(bridge_thread::MaximaLibRequest::GetGamesRequest);
+                        let _ = app
+                            .backend
                             .backend_commander
-                            .send(bridge_thread::MaximaLibRequest::GetFriendsRequest)
-                            .unwrap();
+                            .send(bridge_thread::MaximaLibRequest::GetFriendsRequest);
                     }
                     LoginCacheEmpty => app.backend_state = BackendStallState::UserNeedsToLogIn,
                     ServiceNeedsStarting => {
@@ -48,12 +48,7 @@ pub fn frontend_processor(app: &mut MaximaEguiApp, ctx: &egui::Context) {
                     }
                     GameDetailsResponse(res) => {
                         let response = res.response;
-
-                        for (slug, game) in &mut app.games {
-                            if !slug.eq(&res.slug) {
-                                continue;
-                            }
-
+                        if let Some(game) = app.games.get_mut(&res.slug) {
                             game.details = GameDetailsWrapper::Available(GameDetails {
                                 time: response.time,
                                 achievements_unlocked: response.achievements_unlocked,
@@ -69,8 +64,21 @@ pub fn frontend_processor(app: &mut MaximaEguiApp, ctx: &egui::Context) {
                     NonFatalError(err) => app.nonfatal_errors.push(*err),
                     ActiveGameChanged(slug) => app.playing_game = slug,
                     LocateGameResponse(res) => {
+                        if matches!(
+                            res,
+                            bridge_thread::InteractThreadLocateGameResponse::Success
+                        ) {
+                            let _ = app
+                                .backend
+                                .backend_commander
+                                .send(bridge_thread::MaximaLibRequest::GetGamesRequest);
+                        }
                         app.installer_state.locate_response = Some(res);
                         app.installer_state.locating = false;
+                        app.backend
+                            .backend_commander
+                            .send(bridge_thread::MaximaLibRequest::GetGamesRequest)
+                            .unwrap();
                     }
                     DownloadProgressChanged(offer_id, progress) => {
                         if let Some(dl_ing) = app.installing_now.as_mut() {
@@ -81,67 +89,68 @@ pub fn frontend_processor(app: &mut MaximaEguiApp, ctx: &egui::Context) {
                         }
                     }
                     DownloadFinished(_) => {
-                        // idk
+                        app.backend
+                            .backend_commander
+                            .send(bridge_thread::MaximaLibRequest::GetGamesRequest)
+                            .unwrap();
                     }
                     DownloadQueueUpdate(current, queue) => {
                         if let Some(current) = current {
                             if !app.installing_now.as_ref().is_some_and(|n| n.offer == current) {
-                                app.installing_now = Some(QueuedDownload {
-                                    slug: {
-                                        // This sucks!
-                                        let mut rtn: String = String::new();
-                                        for (slug, game) in &app.games {
-                                            if game.offer.eq(&current) {
-                                                // "but it's less code in the nest"
-                                                // "WHO CARES"
-                                                // (it was the same amount overall)
-                                                rtn = slug.to_string();
-                                                break;
-                                            }
-                                        }
-                                        rtn
+                                let slug = find_slug_for_offer(&app.games, &current);
+                                if !slug.is_empty() {
+                                    app.installing_now = Some(QueuedDownload {
+                                        slug,
+                                        offer: current,
+                                        downloaded_bytes: 0,
+                                        total_bytes: 0,
+                                    });
+                                }
+                            }
+
+                            app.install_queue.clear();
+                            for offer in queue {
+                                let slug = find_slug_for_offer(&app.games, &offer);
+                                if slug.is_empty() {
+                                    continue;
+                                }
+                                app.install_queue.insert(
+                                    offer.clone(),
+                                    QueuedDownload {
+                                        slug,
+                                        offer,
+                                        downloaded_bytes: 0,
+                                        total_bytes: 0,
                                     },
-                                    offer: current,
-                                    downloaded_bytes: 0,
-                                    total_bytes: 0,
-                                })
+                                );
                             }
                         } else {
                             app.installing_now = None;
                         }
-
-                        app.install_queue.clear();
-                        for offer in queue {
-                            let i_fucking_hate_this = QueuedDownload {
-                                slug: {
-                                    let mut rtn: String = String::new();
-                                    for (slug, game) in &app.games {
-                                        if game.offer.eq(&offer) {
-                                            rtn = slug.to_string();
-                                            break;
-                                        }
-                                    }
-                                    rtn
-                                },
-                                offer: offer.clone(),
-                                downloaded_bytes: 0,
-                                total_bytes: 0,
-                            };
-                            app.install_queue.insert(offer, i_fucking_hate_this);
-                        }
+                    }
+                    DownloadFailed(offer, reason) => {
+                        app.installing_now = None;
+                        app.nonfatal_errors.push(BackendError::DownloadFailed(offer, reason));
                     }
                 }
                 ctx.request_repaint();
             }
-            Err(variant) => {
-                match variant {
-                    TryRecvError::Empty => {}
-                    TryRecvError::Disconnected => {
-                        app.critical_error = Some(BackendError::ChannelDisconnected);
-                    }
-                }
+            Err(TryRecvError::Empty) => break 'outer,
+            Err(TryRecvError::Disconnected) => {
+                app.critical_error = Some(BackendError::ChannelDisconnected);
                 break 'outer;
             }
         }
     }
+}
+
+fn find_slug_for_offer(
+    games: &std::collections::HashMap<String, crate::GameInfo>,
+    offer: &str,
+) -> String {
+    games
+        .iter()
+        .find(|(_, g)| g.offer == offer)
+        .map(|(slug, _)| slug.clone())
+        .unwrap_or_default()
 }

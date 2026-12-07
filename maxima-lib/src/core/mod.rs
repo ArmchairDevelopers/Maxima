@@ -29,7 +29,7 @@ pub mod background_service {
 
 use std::{
     env,
-    fs::{create_dir_all, File},
+    fs::{File, create_dir_all},
     io,
     os::raw::c_char,
     path::PathBuf,
@@ -53,20 +53,19 @@ use self::{
     library::GameLibrary,
     locale::Locale,
     service_layer::{
-        ServiceAvatarListBuilder, ServiceAvatarListBuilderError, ServiceFriends,
-        ServiceGetBasicPlayerRequestBuilder, ServiceGetMyFriendsRequestBuilder,
+        SERVICE_REQUEST_GETBASICPLAYER, SERVICE_REQUEST_GETMYFRIENDS,
+        SERVICE_REQUEST_GETUSERPLAYER, ServiceAvatarListBuilder, ServiceAvatarListBuilderError,
+        ServiceFriends, ServiceGetBasicPlayerRequestBuilder, ServiceGetMyFriendsRequestBuilder,
         ServiceGetUserPlayerRequest, ServiceImage, ServiceImageBuilder, ServiceImageBuilderError,
         ServiceLayerClient, ServiceLayerError, ServicePlayer, ServicePlayerBuilder,
         ServicePlayerBuilderError, ServiceUser, ServiceUserBuilder, ServiceUserBuilderError,
-        SERVICE_REQUEST_GETBASICPLAYER, SERVICE_REQUEST_GETMYFRIENDS,
-        SERVICE_REQUEST_GETUSERPLAYER,
     },
 };
 use crate::{
     content::manager::{ContentManager, ContentManagerError},
     lsx::{self, service::LSXServerError, types::LSXRequestType},
     rtm::client::{BasicPresence, RtmClient},
-    util::native::{maxima_dir, NativeError},
+    util::native::{NativeError, maxima_dir},
 };
 
 #[derive(Clone, IntoStaticStr)]
@@ -75,6 +74,8 @@ pub enum MaximaEvent {
     ReceivedLSXRequest(u32, LSXRequestType),
     /// Offer ID. Use `maxima.mut_library().title_by_base_offer(id)` for details
     InstallFinished(String),
+    /// Offer ID, error message
+    InstallFailed(String, String),
 }
 
 pub type MaximaLSXEventCallback = extern "C" fn(*const c_char);
@@ -263,7 +264,7 @@ impl Maxima {
         let user: ServiceUser = self
             .service_layer
             .request(
-                SERVICE_REQUEST_GETUSERPLAYER,
+                &SERVICE_REQUEST_GETUSERPLAYER,
                 ServiceGetUserPlayerRequest {},
             )
             .await?;
@@ -273,8 +274,8 @@ impl Maxima {
         Ok(user)
     }
 
-    pub async fn friends(&self, page: u32) -> Result<Vec<ServicePlayer>, ServiceLayerError> {
-        let cache_key = format!("friends_{}", page);
+    pub async fn friends(&self, offset: u32) -> Result<Vec<ServicePlayer>, ServiceLayerError> {
+        let cache_key = format!("friends_{}", offset);
         if let Some(cached) = self.request_cache.get(&cache_key) {
             return Ok(cached);
         }
@@ -282,10 +283,10 @@ impl Maxima {
         let friends: ServiceFriends = self
             .service_layer
             .request(
-                SERVICE_REQUEST_GETMYFRIENDS,
+                &SERVICE_REQUEST_GETMYFRIENDS,
                 ServiceGetMyFriendsRequestBuilder::default()
                     .limit(100)
-                    .offset(page)
+                    .offset(offset)
                     .is_mutual_friends_enabled(false)
                     .build()
                     .unwrap(),
@@ -295,7 +296,7 @@ impl Maxima {
         let friends: Vec<ServicePlayer> = friends
             .friends()
             .items()
-            .into_iter()
+            .iter()
             .map(|x| x.player().clone())
             .collect();
 
@@ -308,14 +309,12 @@ impl Maxima {
     }
 
     pub fn consume_pending_events(&mut self) -> Vec<MaximaEvent> {
-        let events = self.pending_events.clone();
-        self.pending_events.clear();
-        events
+        std::mem::take(&mut self.pending_events)
     }
 
     pub async fn player_by_id(&self, id: &str) -> Result<ServicePlayer, ServiceLayerError> {
-        if let Some(user) = &self.dummy_local_user {
-            return Ok(user
+        if let Some(dummy) = &self.dummy_local_user {
+            return Ok(dummy
                 .player()
                 .as_ref()
                 .ok_or(ServiceLayerError::MissingField)?
@@ -330,7 +329,7 @@ impl Maxima {
         let data: ServicePlayer = self
             .service_layer
             .request(
-                SERVICE_REQUEST_GETBASICPLAYER,
+                &SERVICE_REQUEST_GETBASICPLAYER,
                 ServiceGetBasicPlayerRequestBuilder::default()
                     .pd(id.to_string())
                     .build()
@@ -341,9 +340,9 @@ impl Maxima {
         let avatars = data.avatar();
 
         let avatars = avatars.as_ref().ok_or(ServiceLayerError::MissingField)?;
-        let _ = self.cache_avatar_image(&id, avatars.large()).await;
-        let _ = self.cache_avatar_image(&id, avatars.medium()).await;
-        let _ = self.cache_avatar_image(&id, avatars.small()).await;
+        let _ = self.cache_avatar_image(id, avatars.large()).await;
+        let _ = self.cache_avatar_image(id, avatars.medium()).await;
+        let _ = self.cache_avatar_image(id, avatars.small()).await;
 
         self.request_cache.insert(cache_key, data.clone());
         Ok(data)
@@ -364,7 +363,9 @@ impl Maxima {
             return Ok(());
         }
 
-        let response = reqwest::get(image.path()).await?;
+        // Reuse the ServiceLayerClient's client so avatar downloads share its
+        // connection pool instead of spinning up an ungated one.
+        let response = self.service_layer.client().get(image.path()).send().await?;
         let body: Vec<u8> = response.bytes().await?.to_vec();
 
         let mut file = File::create(path)?;
@@ -384,7 +385,7 @@ impl Maxima {
             self.player_by_id(id).await?;
         }
 
-        if let Some(_) = &self.dummy_local_user {
+        if self.dummy_local_user.is_some() {
             return Ok(path);
         }
 
@@ -423,18 +424,24 @@ impl Maxima {
         &mut self.rtm
     }
 
+    /// Sets the port the LSX server listens on.
     pub fn set_lsx_port(&mut self, port: u16) {
         self.lsx_port = port;
     }
 
-    pub(super) fn set_lsx_connections(&mut self, connections: u16) {
-        self.lsx_connections = connections;
+    pub fn inc_connected_lsx(&mut self) {
+        self.lsx_connections += 1;
+    }
+
+    pub fn dec_connected_lsx(&mut self) {
+        if self.lsx_connections > 0 {
+            self.lsx_connections -= 1;
+        }
     }
 
     pub fn set_player_started(&mut self) {
-        match &mut self.playing {
-            Some(ref mut playing) => playing.set_started(),
-            None => return,
+        if let Some(playing) = &mut self.playing {
+            playing.set_started()
         }
     }
 
@@ -459,29 +466,29 @@ impl Maxima {
         }
 
         let playing = self.playing.as_mut().unwrap();
-        match playing.process_mut().try_wait() {
-            Ok(None) => return,
-            _ => (),
+        if let Ok(None) = playing.process_mut().try_wait() {
+            return;
         }
 
         info!("Game stopped");
 
-        if let Some(offer) = playing.offer() {
-            if *playing.cloud_saves() && offer.offer().has_cloud_save() {
-                let result = self
-                    .cloud_sync
-                    .obtain_lock(offer, CloudSyncLockMode::Write)
-                    .await;
-                match result {
-                    Err(err) => error!("Failed to obtain CloudSync write lock: {}", err),
-                    Ok(lock) => {
-                        let result = lock.sync_files().await;
-                        if let Err(err) = result {
-                            error!("Failed to write to CloudSync: {}", err);
-                        }
-
-                        lock.release().await.ok();
+        if let Some(offer) = playing.offer()
+            && *playing.cloud_saves()
+            && offer.offer().has_cloud_save()
+        {
+            let result = self
+                .cloud_sync
+                .obtain_lock(offer, CloudSyncLockMode::Write)
+                .await;
+            match result {
+                Err(err) => error!("Failed to obtain CloudSync write lock: {}", err),
+                Ok(lock) => {
+                    let result = lock.sync_files().await;
+                    if let Err(err) = result {
+                        error!("Failed to write to CloudSync: {}", err);
                     }
+
+                    lock.release().await.ok();
                 }
             }
         }

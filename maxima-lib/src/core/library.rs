@@ -1,23 +1,27 @@
 use super::{
     auth::storage::LockedAuthStorage,
     locale::Locale,
-    manifest::{self, GameManifest, ManifestError, MANIFEST_RELATIVE_PATH},
+    manifest::{self, GameManifest, MANIFEST_RELATIVE_PATH, ManifestError},
     service_layer::{
+        SERVICE_REQUEST_GETLEGACYCATALOGDEFS, SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
         ServiceGameProductType, ServiceGetLegacyCatalogDefsRequestBuilder,
         ServiceGetPreloadedOwnedGamesRequest, ServiceGetPreloadedOwnedGamesRequestBuilder,
         ServiceGetPreloadedOwnedGamesRequestBuilderError, ServiceLayerClient, ServiceLayerError,
         ServiceLegacyOffer, ServicePlatform, ServiceStorefront, ServiceUser,
-        ServiceUserGameProduct, SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
-        SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES,
+        ServiceUserGameProduct,
     },
 };
-#[cfg(unix)]
-use crate::unix::fs::case_insensitive_path;
-use crate::util::native::{NativeError, SafeStr};
-use crate::util::registry::{parse_partial_registry_path, parse_registry_path, RegistryError};
+use crate::util::registry::{RegistryError, parse_registry_path_json};
+use crate::{
+    gameinfo::load_game_info_from_json,
+    util::native::{NativeError, SafeStr},
+};
 use derive_getters::Getters;
+use log::info;
 use std::{collections::HashMap, path::PathBuf, time::SystemTimeError};
 use thiserror::Error;
+
+const LIBRARY_CACHE_TTL_SECS: u64 = 1200;
 
 #[derive(Error, Debug)]
 pub enum LibraryError {
@@ -54,32 +58,49 @@ pub struct OwnedOffer {
 }
 
 impl OwnedOffer {
-    pub async fn is_installed(&self) -> bool {
-        // I would love to throw an error here but that's just not feasible.
-        // If you can't grab the path it may as well not be installed.
+    #[cfg(windows)]
+    pub async fn check_install_win_registry(&self) -> bool {
+        use crate::util::registry::parse_partial_registry_path;
+
         let Some(path) = &self.offer.install_check_override().as_ref() else {
+            log::warn!("[{}] No install_check_override", self.slug);
             return false;
         };
-        let path = match parse_registry_path(path).await {
-            Ok(path) => path,
-            Err(_) => return false,
-        };
-        // If it wasn't replaced...
-        if path.starts_with("[") {
-            return false;
+
+        if let Ok(gamedir) = parse_partial_registry_path(path).await {
+            use crate::gameinfo::GameInstallInfo;
+            let game_install_info: GameInstallInfo = GameInstallInfo::new(gamedir.clone(), None);
+            game_install_info.save_to_json(&self.slug);
+            gamedir.exists()
+        } else {
+            false
         }
-        #[cfg(unix)]
-        let path = case_insensitive_path(path);
-        path.exists()
     }
 
+    pub async fn is_installed(&self) -> bool {
+        let gameinfo = match load_game_info_from_json(&self.slug) {
+            Ok(info) => info,
+            Err(_) => return false,
+        };
+        if gameinfo.path().exists() {
+            true
+        } else {
+            #[cfg(windows)]
+            return self.check_install_win_registry().await;
+
+            #[cfg(not(windows))]
+            return false;
+        }
+    }
+
+    // This is unused
     pub async fn install_check_path(&self) -> Result<String, ManifestError> {
-        Ok(parse_registry_path(
-            &self
-                .offer
+        Ok(parse_registry_path_json(
+            self.offer
                 .install_check_override()
                 .as_ref()
                 .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?,
+            Some(&self.slug),
         )
         .await?
         .safe_str()?
@@ -92,17 +113,16 @@ impl OwnedOffer {
             None => return Err(LibraryError::NoManifest(self.slug.clone())),
         };
 
-        let path = if let Some(path) = manifest.execute_path(trial) {
-            &Some(path)
-        } else {
-            self.offer.execute_path_override()
+        let raw = manifest
+            .execute_path(trial)
+            .map(|p| p.to_owned())
+            .or_else(|| self.offer.execute_path_override().clone());
+
+        let Some(raw) = raw else {
+            return Err(LibraryError::NoPath(self.slug.clone()));
         };
 
-        if let Some(path) = path {
-            Ok(parse_registry_path(path).await?)
-        } else {
-            Err(LibraryError::NoPath(self.slug.clone()))
-        }
+        Ok(parse_registry_path_json(&raw, Some(&self.slug)).await?)
     }
 
     pub async fn installed_version(&self) -> Result<String, LibraryError> {
@@ -115,43 +135,22 @@ impl OwnedOffer {
             None => return Err(LibraryError::NoManifest(self.slug.clone())),
         };
 
-        if let Some(version) = manifest.version() {
-            Ok(version)
-        } else {
-            Err(LibraryError::NoVersion(self.slug.clone()))
-        }
+        Ok(manifest.version().to_owned())
     }
 
     pub async fn local_manifest(&self) -> Result<Option<Box<dyn GameManifest>>, ManifestError> {
-        let path = if self
-            .offer
-            .install_check_override()
-            .as_ref()
-            .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?
-            .contains("installerdata.xml")
-        {
-            let ic_path = PathBuf::from(self.install_check_path().await?);
-            #[cfg(unix)]
-            let ic_path = case_insensitive_path(ic_path);
-            ic_path
-        } else {
-            let path = PathBuf::from(
-                parse_partial_registry_path(
-                    &self
-                        .offer
-                        .install_check_override()
-                        .as_ref()
-                        .ok_or(ManifestError::NoInstallPath(self.slug.clone()))?,
-                )
-                .await?
-                .safe_str()?
-                .to_owned(),
-            );
-
-            path.join(MANIFEST_RELATIVE_PATH)
+        info!("Checking local manifest for `{}`", self.slug);
+        let game_install_info = match load_game_info_from_json(&self.slug) {
+            Ok(info) => info,
+            Err(_) => return Ok(None), // No info file yet, placeholder for now
         };
 
-        Ok(Some(manifest::read(path).await?))
+        let path = game_install_info.path().join(MANIFEST_RELATIVE_PATH);
+        info!("Checking for manifest at `{}`", path.display());
+        if !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some(manifest::load_manifest_from_disk(path).await?))
     }
 
     pub fn offer_id(&self) -> &String {
@@ -225,6 +224,15 @@ fn group_offers(products: Vec<OwnedOffer>) -> Vec<OwnedTitle> {
         }
     }
 
+    // Promote any product_map entry that has no corresponding base_products entry
+    for (slug, products) in &product_map {
+        if !base_products.contains_key(slug)
+            && let Some(first) = products.first()
+        {
+            base_products.insert(slug.clone(), first.clone());
+        }
+    }
+
     let mut titles = Vec::new();
 
     for (base_slug, base_offer) in base_products {
@@ -258,7 +266,7 @@ impl OwnedTitle {
     }
 
     pub fn base_game(&self) -> Option<OwnedOffer> {
-        for offer in self.offers.iter() {
+        if let Some(offer) = self.offers.first() {
             if offer
                 .product
                 .product()
@@ -350,7 +358,7 @@ impl GameLibrary {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
 
-        if now - self.last_request > 1200 {
+        if now - self.last_request > LIBRARY_CACHE_TTL_SECS {
             self.request_owned_games().await?;
         }
 
@@ -378,7 +386,7 @@ impl GameLibrary {
 
             let user: ServiceUser = self
                 .service_layer
-                .request(SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES, request)
+                .request(&SERVICE_REQUEST_GETPRELOADEDOWNEDGAMES, request)
                 .await?;
             user.owned_game_products()
                 .as_ref()
@@ -395,7 +403,7 @@ impl GameLibrary {
         let defs: Vec<ServiceLegacyOffer> = self
             .service_layer
             .request(
-                SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
+                &SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
                 ServiceGetLegacyCatalogDefsRequestBuilder::default()
                     .offer_ids(offer_ids)
                     .locale(locale)
@@ -423,7 +431,7 @@ impl GameLibrary {
         }
 
         let mut titles = group_offers(offers);
-        titles.sort_by(|a, b| a.name().to_lowercase().cmp(&b.name().to_lowercase()));
+        titles.sort_by_key(|a| a.name().to_lowercase());
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -437,7 +445,7 @@ impl GameLibrary {
     fn library_request(
         locale: &Locale,
         r#type: ServiceGameProductType,
-        entitlement_enabled: bool,
+        _entitlement_enabled: bool,
         page: u32,
     ) -> Result<ServiceGetPreloadedOwnedGamesRequest, LibraryError> {
         Ok(ServiceGetPreloadedOwnedGamesRequestBuilder::default()

@@ -1,18 +1,15 @@
 use derive_getters::Getters;
-use lazy_static::lazy_static;
 use log::{debug, error, warn};
 use quick_xml::DeError;
+use rand::rand_core::Rng;
 use regex::Regex;
-use std::{
-    io::{ErrorKind, Read, Write},
-    net::TcpStream,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
-use sysinfo::{Pid, PidExt, ProcessExt, System, SystemExt};
+use std::{io::ErrorKind, path::PathBuf, sync::LazyLock};
+use sysinfo::{Pid, System};
 use thiserror::Error;
-use tokio::sync::{MutexGuard, RwLock};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::tcp::OwnedReadHalf;
+use tokio::sync::mpsc::Sender;
+use tokio::{io::AsyncWriteExt, sync::MutexGuard};
 
 use super::{
     request::{
@@ -37,14 +34,12 @@ use super::{
         voip::handle_voip_status_request,
     },
     types::{
-        create_lsx_message, LSXChallenge, LSXEvent, LSXEventType, LSXMessageType, LSXRequest,
-        LSXResponse, LSX,
+        LSX, LSXChallenge, LSXEvent, LSXEventType, LSXMessageType, LSXRequest, LSXResponse,
+        create_lsx_message,
     },
 };
 use crate::{
-    core::{
-        auth::storage::TokenError, launch::ActiveGameContext, LockedMaxima, Maxima, MaximaEvent,
-    },
+    core::{LockedMaxima, Maxima, MaximaEvent, launch::ActiveGameContext},
     lsx::{request::LSXRequestError, types::LSXRequestType},
     util::{
         native::NativeError,
@@ -55,7 +50,9 @@ use crate::{
 #[derive(Error, Debug)]
 pub enum LSXConnectionError {
     #[error(transparent)]
-    Xml(#[from] DeError),
+    XmlDeserialize(#[from] DeError),
+    #[error(transparent)]
+    XmlSerialize(#[from] quick_xml::se::SeError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -74,19 +71,17 @@ pub enum LSXConnectionError {
 const CORE_SENDER: &str = "EALS";
 
 const CHALLENGE_BUILD: &str = "release";
-const CHALLENGE_KEY: &str = "cacf897a20b6d612ad0c05e011df52bb"; // Need to figure out how to generate this
-const CHALLENGE_VERSION: &str = "10,5,30,15625";
-
-lazy_static! {
-    static ref LSX_PATTERN: Regex = Regex::new(r"<LSX>.*?</LSX>").unwrap();
-}
+//const CHALLENGE_KEY: &str = "cacf897a20b6d612ad0c05e011df52bb";
+const CHALLENGE_VERSION: &str = "10,5,64,37936"; // is it Origin-related (this is the last version) or EA Desktop (would be way above, needs checkings)
+static LSX_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<LSX>.*?</LSX>").expect("LSX pattern regex should be valid"));
 
 macro_rules! lsx_message_matcher {
     (
         $connection_var:expr, $message_var:expr, $message_type:ty;
         $($name:ident $handler:ident),* $(,)?
     ) => {
-        paste::paste! {
+        pastey::paste! {
             match $message_var {
                 $(
                     $message_type::$name(msg) => $handler($connection_var, msg).await,
@@ -104,46 +99,17 @@ pub enum EncryptionState {
 
 #[derive(Getters)]
 pub struct ConnectionState {
-    #[getter(skip)]
     maxima: LockedMaxima,
+    access_token: String,
     challenge: String,
     encryption: EncryptionState,
     pid: u32,
-    /// Message responses that are waiting to be sent
-    queued_messages: Vec<String>,
 }
-
-pub type LockedConnectionState = Arc<RwLock<ConnectionState>>;
 
 impl ConnectionState {
     /// Enable encryption on the packet after next
     pub fn enable_encryption(&mut self, encryption_key: [u8; 16]) {
         self.encryption = EncryptionState::Ready(encryption_key);
-    }
-
-    pub async fn maxima(&mut self) -> MutexGuard<'_, Maxima> {
-        self.maxima.lock().await
-    }
-
-    pub fn maxima_arc(&mut self) -> LockedMaxima {
-        self.maxima.clone()
-    }
-
-    pub async fn access_token(&mut self) -> Result<String, TokenError> {
-        self.maxima().await.access_token().await
-    }
-
-    pub fn queue_message(&mut self, message: LSX) -> Result<(), LSXConnectionError> {
-        let mut str = quick_xml::se::to_string(&message)?;
-        debug!("Queuing LSX Message: {}", str);
-
-        if let EncryptionState::Enabled(key) = self.encryption {
-            str = simple_encrypt(str.as_bytes(), &key)
-        };
-
-        str += "\0";
-        self.queued_messages.push(str);
-        Ok(())
     }
 }
 
@@ -151,13 +117,12 @@ pub fn get_os_pid(context: &ActiveGameContext) -> Result<u32, NativeError> {
     let mut pid = None;
 
     let sys = System::new_all();
-    for e in sys.processes() {
-        let (p_pid, process) = e;
+    for (p_pid, process) in sys.processes() {
         if process.cmd().is_empty() {
             continue;
         }
 
-        let mut cmd = process.cmd()[0].to_owned();
+        let mut cmd = process.cmd()[0].to_string_lossy().into_owned();
 
         // Wine path handling
         if cfg!(unix) && cmd.starts_with("Z:") {
@@ -169,7 +134,8 @@ pub fn get_os_pid(context: &ActiveGameContext) -> Result<u32, NativeError> {
         }
 
         for ele in process.environ() {
-            let (key, value) = ele.split_once('=').unwrap_or((ele, ""));
+            let env = ele.to_string_lossy();
+            let (key, value) = env.split_once('=').unwrap_or((&env, ""));
             if key != "MXLaunchId" || value != context.launch_id() {
                 continue;
             }
@@ -183,66 +149,67 @@ pub fn get_os_pid(context: &ActiveGameContext) -> Result<u32, NativeError> {
 }
 
 #[cfg(target_os = "windows")]
-pub async fn get_wine_pid(_launch_id: &str, _name: &str) -> Result<u32, NativeError> {
+pub async fn get_wine_pid(
+    _launch_id: &str,
+    _name: &str,
+    _slug: Option<&str>,
+) -> Result<u32, NativeError> {
     Ok(0)
 }
 
 #[cfg(target_os = "linux")]
-pub async fn get_wine_pid(launch_id: &str, name: &str) -> Result<u32, NativeError> {
+pub async fn get_wine_pid(
+    launch_id: &str,
+    name: &str,
+    slug: Option<&str>,
+) -> Result<u32, NativeError> {
     use crate::core::background_service::wine_get_pid;
-
-    wine_get_pid(launch_id, name).await
+    wine_get_pid(launch_id, name, slug).await
 }
 
 pub struct Connection {
-    maxima: LockedMaxima,
-    stream: TcpStream,
-    state: LockedConnectionState,
+    stream: BufReader<OwnedReadHalf>,
+    state: ConnectionState,
+    tx: Sender<String>,
 }
 
 impl Connection {
     pub async fn new(
         maxima_arc: LockedMaxima,
-        stream: TcpStream,
+        stream: OwnedReadHalf,
+        tx: Sender<String>,
     ) -> Result<Self, LSXConnectionError> {
-        stream.set_nodelay(true)?;
-        stream.set_nonblocking(true)?;
-        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
-
         let maxima: MutexGuard<'_, Maxima> = maxima_arc.lock().await;
         let context: &ActiveGameContext = match maxima.playing() {
-            Some(context) => context,
-            None => {
-                stream.shutdown(std::net::Shutdown::Both)?;
-                return Err(LSXConnectionError::GameContext);
-            }
+            Some(ctx) => ctx,
+            None => return Err(LSXConnectionError::GameContext),
         };
 
         // The PID system is mainly for Kyber injection
         let mut pid = get_os_pid(context);
-        if cfg!(unix) {
-            if let Ok(os_pid) = pid {
-                let sys = System::new_all();
-                if let Some(process) = sys.process(Pid::from_u32(os_pid)) {
-                    let filename = PathBuf::from(
-                        process.cmd()[0]
-                            .to_owned()
-                            .replace("Z:", "")
-                            .replace('\\', "/"),
-                    )
-                    .file_name()
-                    .ok_or(NativeError::FileName)?
-                    .to_str()
-                    .ok_or(NativeError::Stringify)?
-                    .to_owned();
+        if cfg!(unix)
+            && let Ok(os_pid) = pid
+        {
+            let sys = System::new_all();
+            if let Some(process) = sys.process(Pid::from_u32(os_pid)) {
+                let filename = PathBuf::from(
+                    process.cmd()[0]
+                        .to_string_lossy()
+                        .replace("Z:", "")
+                        .replace('\\', "/"),
+                )
+                .file_name()
+                .ok_or(NativeError::FileName)?
+                .to_str()
+                .ok_or(NativeError::Stringify)?
+                .to_owned();
 
-                    pid = get_wine_pid(&context.launch_id(), &filename).await;
-                } else {
-                    warn!(
-                        "Failed to find game process while looking for PID {}",
-                        os_pid
-                    );
-                }
+                pid = get_wine_pid(context.launch_id(), &filename, context.slug().as_deref()).await;
+            } else {
+                warn!(
+                    "Failed to find game process while looking for PID {}",
+                    os_pid
+                );
             }
         }
 
@@ -252,73 +219,74 @@ impl Connection {
             warn!("Failed to find PID through launch ID, things may not work!");
         }
 
-        let state = Arc::new(RwLock::new(ConnectionState {
+        // Generate fresh 16-byte challenge per connection
+        let challenge: String = {
+            let mut bytes = [0u8; 16];
+            rand::rng().fill_bytes(&mut bytes);
+            hex::encode(bytes)
+        };
+
+        drop(maxima);
+
+        let state = ConnectionState {
             maxima: maxima_arc.clone(),
-            challenge: CHALLENGE_KEY.to_string(),
+            access_token: maxima_arc.lock().await.access_token().await.unwrap(),
+            challenge,
             encryption: EncryptionState::Disabled,
             pid: pid.unwrap_or(0),
-            queued_messages: Vec::new(),
-        }));
+        };
 
         Ok(Self {
-            maxima: maxima_arc.clone(),
-            stream,
+            stream: BufReader::new(stream),
             state,
+            tx,
         })
-    }
-
-    // State
-
-    pub async fn maxima(&self) -> MutexGuard<Maxima> {
-        self.maxima.lock().await
     }
 
     // Initialization
 
-    pub async fn send_challenge(&mut self) -> Result<(), LSXConnectionError> {
+    pub async fn queue_challenge(&mut self) -> Result<(), LSXConnectionError> {
         let challenge = create_lsx_message(LSXMessageType::Event(LSXEvent {
             sender: CORE_SENDER.to_string(),
             value: LSXEventType::Challenge(LSXChallenge {
                 attr_build: CHALLENGE_BUILD.to_string(),
-                attr_key: self.state.read().await.challenge.to_owned(),
+                attr_key: self.state.challenge.to_owned(),
                 attr_version: CHALLENGE_VERSION.to_string(),
             }),
         }));
 
-        self.state.write().await.queue_message(challenge)?;
+        self.queue_message(challenge).await?;
         Ok(())
     }
 
-    pub async fn listen(&mut self) -> Result<(), LSXConnectionError> {
-        let mut buffer = [0; 1024 * 8];
+    pub async fn queue_message(&mut self, message: LSX) -> Result<(), LSXConnectionError> {
+        let mut str = quick_xml::se::to_string(&message)?;
+        debug!("Queuing LSX Message: {}", str);
 
-        let n = match self.stream.read(&mut buffer) {
-            Ok(n) if n == 0 => {
-                return Err(LSXConnectionError::Closed);
-            }
-            Ok(n) => n,
-            Err(err) => {
-                let kind = err.kind();
-                if kind == ErrorKind::WouldBlock {
-                    return Ok(());
-                }
-                return Err(LSXConnectionError::Internal(kind));
-            }
+        if let EncryptionState::Enabled(key) = self.state.encryption {
+            str = simple_encrypt(str.as_bytes(), &key)
         };
 
-        let state = self.state.write().await;
+        str += "\0"; // Sent strings need to be null terminated
+        let _ = self.tx.send(str).await;
+        Ok(())
+    }
 
-        let trimmed_buffer = &buffer[..n];
-        let message = if let EncryptionState::Enabled(key) = state.encryption {
-            simple_decrypt(trimmed_buffer, &key)
+    pub async fn read_incoming_messages(&mut self) -> Result<(), LSXConnectionError> {
+        let mut buffer = Vec::new();
+        let n = self.stream.read_until(b'\0', &mut buffer).await?;
+        if n == 0 {
+            return Err(LSXConnectionError::Closed);
+        }
+        let frame = &buffer[..n - 1];
+        let message = if let EncryptionState::Enabled(key) = self.state.encryption {
+            simple_decrypt(frame, &key)
         } else {
-            String::from_utf8_lossy(trimmed_buffer).trim().to_owned()
+            String::from_utf8_lossy(frame).trim().to_owned()
         };
-
-        drop(state);
 
         for mat in LSX_PATTERN.find_iter(message.as_str()) {
-            if let Err(err) = self.process_message(mat.as_str()).await {
+            if let Err(err) = self.process_incoming_message(mat.as_str()).await {
                 error!("Failed to process message: {}", err);
             }
         }
@@ -326,92 +294,56 @@ impl Connection {
         Ok(())
     }
 
-    pub async fn process_queue(&mut self) -> Result<(), LSXConnectionError> {
-        let mut state = self.state.write().await;
-        for message in &state.queued_messages {
-            if let Err(err) = self.stream.write(message.as_bytes()) {
-                error!("Failed to send LSX message: {}", err);
-            }
-        }
-
-        if !state.queued_messages.is_empty() {
-            self.stream.flush()?;
-        }
-
-        state.queued_messages.clear();
-        Ok(())
-    }
-
     // Message Processing
 
-    async fn process_message(&mut self, message: &str) -> Result<(), LSXConnectionError> {
+    async fn process_incoming_message(&mut self, message: &str) -> Result<(), LSXConnectionError> {
         debug!("Received LSX Message: {}", message);
 
         let mut message = message.to_string();
-        message.remove_matches("version=\"\" ");
+        // replace unstable remove_matches (when most of the devs seem to think that it's stable since 2024 ??) w/ regex
+        message = message.replace(r#"version="" "#, "");
         let lsx_message: LSX = quick_xml::de::from_str(message.as_str())?;
 
-        let state = self.state.clone();
-        tokio::spawn(async move {
-            let reply: Result<Option<LSXMessageType>, LSXConnectionError> = match lsx_message.value
-            {
-                LSXMessageType::Event(msg) => Connection::process_event_message(&state, msg).await,
-                LSXMessageType::Request(msg) => {
-                    Connection::process_request_message(&state, msg).await
-                }
-                LSXMessageType::Response(_) => unimplemented!(),
-            };
-
-            let reply: Option<LSXMessageType> = match reply {
-                Ok(reply) => reply,
-                Err(err) => {
-                    error!("Failed to process LSX message: {}", err);
-                    return;
-                }
-            };
-
-            if let Some(reply) = reply {
-                let mut state = state.write().await;
-                let result = state.queue_message(LSX { value: reply });
-
-                if let Err(err) = result {
-                    error!("Failed to queue LSX message: {}", err);
-                    return;
-                }
+        let reply = match lsx_message.value {
+            LSXMessageType::Request(msg) => self.process_request_message(msg).await?,
+            LSXMessageType::Event(_) => {
+                None // Blank for now
             }
-
-            let mut state = state.write().await;
-            if let EncryptionState::Ready(key) = state.encryption {
-                state.encryption = EncryptionState::Enabled(key);
+            LSXMessageType::Response(_) => {
+                warn!(
+                    "Unexpected LSX Response message received, ignoring (server message type sent to server)"
+                );
+                None
             }
-        });
+        };
+
+        if let Some(reply) = reply {
+            self.queue_message(LSX { value: reply }).await?;
+        }
+
+        if let EncryptionState::Ready(key) = &self.state.encryption {
+            self.state.encryption = EncryptionState::Enabled(*key);
+        }
 
         Ok(())
     }
 
-    async fn process_event_message(
-        _: &LockedConnectionState,
-        _: LSXEvent,
-    ) -> Result<Option<LSXMessageType>, LSXConnectionError> {
-        Ok(None)
-    }
-
     async fn process_request_message(
-        state: &LockedConnectionState,
+        &mut self,
         message: LSXRequest,
     ) -> Result<Option<LSXMessageType>, LSXConnectionError> {
         {
-            let pid = *state.read().await.pid();
-            state
-                .write()
-                .await
-                .maxima()
+            let (maxima_arc, pid) = { (self.state.maxima.clone(), *self.state.pid()) };
+
+            maxima_arc
+                .lock()
                 .await
                 .call_event(MaximaEvent::ReceivedLSXRequest(pid, message.value.clone()));
         }
 
         let result = lsx_message_matcher!(
-            state.clone(), message.value, LSXRequestType;
+
+            &mut self.state, message.value, LSXRequestType;
 
             ChallengeResponse handle_challenge_response,
             GetBlockList handle_get_block_list_request,

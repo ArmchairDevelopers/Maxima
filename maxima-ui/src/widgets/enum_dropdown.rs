@@ -1,4 +1,4 @@
-use egui::{Color32, Rounding, Stroke};
+use egui::{Color32, CornerRadius, Stroke};
 
 use crate::enum_locale_map::EnumToString;
 use strum::IntoEnumIterator;
@@ -25,34 +25,34 @@ where
     ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     ui.visuals_mut().widgets.inactive.fg_stroke = Stroke::new(2.0, Color32::WHITE);
     ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(2.0, DARK_GREY);
-    ui.visuals_mut().widgets.inactive.rounding = Rounding::same(2.0);
+    ui.visuals_mut().widgets.inactive.corner_radius = CornerRadius::same(2);
 
     ui.visuals_mut().widgets.active.bg_fill = Color32::TRANSPARENT;
     ui.visuals_mut().widgets.active.weak_bg_fill = Color32::TRANSPARENT;
     ui.visuals_mut().widgets.active.fg_stroke = Stroke::new(2.0, Color32::WHITE);
     ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(2.0, DARK_GREY);
-    ui.visuals_mut().widgets.active.rounding = Rounding::same(2.0);
+    ui.visuals_mut().widgets.active.corner_radius = CornerRadius::same(2);
 
     ui.visuals_mut().widgets.hovered.bg_fill = Color32::TRANSPARENT;
     ui.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
     ui.visuals_mut().widgets.hovered.fg_stroke = Stroke::new(2.0, F9B233);
     ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(2.0, F9B233);
-    ui.visuals_mut().widgets.hovered.rounding = Rounding::same(2.0);
+    ui.visuals_mut().widgets.hovered.corner_radius = CornerRadius::same(2);
 
     ui.visuals_mut().widgets.open.bg_fill = DARK_GREY;
     ui.visuals_mut().widgets.open.weak_bg_fill = DARK_GREY;
     ui.visuals_mut().widgets.open.fg_stroke = Stroke::new(2.0, Color32::WHITE);
     ui.visuals_mut().widgets.open.bg_stroke = Stroke::new(2.0, DARK_GREY);
-    ui.visuals_mut().widgets.open.rounding = Rounding::same(2.0);
+    ui.visuals_mut().widgets.open.corner_radius = CornerRadius::same(2);
 
     egui::ComboBox::new(id + "combo", label)
         .width(width)
         .selected_text(enum_holder.get_string(val))
         .show_ui(ui, |contents| {
-            let rounding = Rounding::same(2.0);
-            contents.visuals_mut().widgets.inactive.rounding = rounding;
-            contents.visuals_mut().widgets.active.rounding = rounding;
-            contents.visuals_mut().widgets.hovered.rounding = rounding;
+            let corner_radius = CornerRadius::same(2);
+            contents.visuals_mut().widgets.inactive.corner_radius = corner_radius;
+            contents.visuals_mut().widgets.active.corner_radius = corner_radius;
+            contents.visuals_mut().widgets.hovered.corner_radius = corner_radius;
             contents.visuals_mut().selection.bg_fill = F9B233;
             contents.visuals_mut().selection.stroke = Stroke::new(2.0, Color32::BLACK);
             contents.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(2.0, F9B233);

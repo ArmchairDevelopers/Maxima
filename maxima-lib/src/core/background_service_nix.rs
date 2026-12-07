@@ -1,17 +1,17 @@
-use base64::{engine::general_purpose, Engine};
-use lazy_static::lazy_static;
+use base64::{Engine, engine::general_purpose};
 use log::debug;
 use regex::Regex;
 use serde::Serialize;
+use std::sync::LazyLock;
 
 use crate::{
-    unix::wine::{run_wine_command, CommandType},
-    util::native::{module_path, NativeError, SafeParent, SafeStr},
+    unix::wine::{CommandType, run_wine_command, wine_prefix_dir},
+    util::native::{NativeError, SafeParent, SafeStr, module_path},
 };
 
-lazy_static! {
-    static ref PID_PATTERN: Regex = Regex::new(r"wine-helper: PID (.*)").unwrap();
-}
+static PID_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"wine-helper: PID (.*)").expect("PID pattern regex should be valid")
+});
 
 #[derive(Default, Serialize)]
 pub struct WineGetPidArgs {
@@ -25,7 +25,11 @@ pub struct WineInjectArgs {
     pub path: String,
 }
 
-pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeError> {
+pub async fn wine_get_pid(
+    launch_id: &str,
+    name: &str,
+    slug: Option<&str>,
+) -> Result<u32, NativeError> {
     debug!("Searching for wine PID for {}", name);
 
     let launch_args = WineGetPidArgs {
@@ -33,16 +37,19 @@ pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeErro
         name: name.to_owned(),
     };
 
+    let wine_prefix_path = wine_prefix_dir(slug.unwrap())?;
     let b64 = general_purpose::STANDARD.encode(serde_json::to_string(&launch_args)?);
     let output = run_wine_command(
         module_path()?
             .safe_parent()?
             .join("wine-helper.exe")
-            .safe_str()?,
+            .safe_str()?
+            .into(),
         Some(vec!["get_pid", b64.as_str()]),
         None,
         true,
         CommandType::RunInPrefix,
+        &wine_prefix_path,
     )
     .await?;
 
@@ -63,7 +70,11 @@ pub async fn wine_get_pid(launch_id: &str, name: &str) -> Result<u32, NativeErro
     Ok(pid.as_str().parse()?)
 }
 
-pub async fn request_library_injection(pid: u32, path: &str) -> Result<(), NativeError> {
+pub async fn request_library_injection(
+    pid: u32,
+    path: &str,
+    slug: Option<&str>,
+) -> Result<(), NativeError> {
     debug!("Injecting {}", path);
 
     let launch_args = WineInjectArgs {
@@ -76,11 +87,13 @@ pub async fn request_library_injection(pid: u32, path: &str) -> Result<(), Nativ
         module_path()?
             .safe_parent()?
             .join("wine-helper.exe")
-            .safe_str()?,
+            .safe_str()?
+            .into(),
         Some(vec!["inject", b64.as_str()]),
         None,
         false,
         CommandType::RunInPrefix,
+        &wine_prefix_dir(slug.unwrap()).unwrap(),
     )
     .await?;
 

@@ -1,5 +1,4 @@
-use actix_web::{error, http::header::ContentType, HttpResponse};
-use reqwest::StatusCode;
+use actix_web::{HttpResponse, error, http::StatusCode, http::header::ContentType};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -14,9 +13,15 @@ pub enum ServerError {
     Native(#[from] maxima::util::native::NativeError),
     #[error(transparent)]
     Service(#[from] windows_service::Error),
+    #[error(transparent)]
+    Touchup(#[from] maxima::core::manifest::ManifestError),
 
     #[error("attempted to inject into invalid process")]
     InvalidInjectionTarget,
+    #[error("timed out waiting for the HTTP server to bind")]
+    BindTimeout,
+    #[error("HTTP server stopped unexpectedly")]
+    HttpServerStopped,
 }
 
 impl error::ResponseError for ServerError {

@@ -1,17 +1,9 @@
-use clap::{Parser, Subcommand};
-
-use futures::StreamExt;
-use inquire::Select;
-use lazy_static::lazy_static;
-use log::{debug, error, info, warn};
+use log::{error, info, warn};
 use regex::Regex;
 use service::{BridgeThread, MaximaLibRequest, MaximaLibResponse};
+use tokio_stream::StreamExt;
 
-use std::{
-    io::stdout,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{io::stdout, sync::LazyLock, time::Duration};
 
 #[cfg(windows)]
 use is_elevated::is_elevated;
@@ -22,49 +14,25 @@ use maxima::{
     util::service::{is_service_running, is_service_valid, register_service_user, start_service},
 };
 
+use maxima::core::{LockedMaxima, launch::LaunchMode};
 use maxima::{
-    content::downloader::ZipDownloader,
     core::{
-        auth::{nucleus_token_exchange, TokenResponse},
-        clients::JUNO_PC_CLIENT_ID,
-        launch::LaunchMode,
-        library::OwnedTitle,
-        service_layer::{
-            ServiceGetBasicPlayerRequestBuilder, ServiceGetLegacyCatalogDefsRequestBuilder,
-            ServiceLegacyOffer, ServicePlayer, SERVICE_REQUEST_GETBASICPLAYER,
-            SERVICE_REQUEST_GETLEGACYCATALOGDEFS,
-        },
-        LockedMaxima, MaximaOptionsBuilder,
-    },
-    ooa,
-    rtm::client::BasicPresence,
-};
-use maxima::{
-    content::ContentService,
-    core::{
-        auth::{
-            context::AuthContext,
-            login::{begin_oauth_login_flow, manual_login},
-            nucleus_auth_exchange,
-        },
+        MaximaEvent,
         launch::{self, LaunchOptions},
-        service_layer::ServiceUserGameProduct,
-        Maxima, MaximaEvent,
     },
-    util::{log::init_logger, native::take_foreground_focus, registry::check_registry_validity},
+    util::{native::take_foreground_focus, registry::check_registry_validity},
 };
 
-lazy_static! {
-    static ref MANUAL_LOGIN_PATTERN: Regex = Regex::new(r"^(.*):(.*)$").unwrap();
-}
+static MANUAL_LOGIN_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*):(.*)$").expect("manual login regex should be valid"));
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use color_eyre::config::HookBuilder;
 use ratatui::{
     crossterm::{
-        event::{self, Event, KeyCode, KeyEventKind},
-        terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
         ExecutableCommand,
+        event::{self, Event, KeyCode, KeyEventKind},
+        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
     prelude::*,
     style::palette::tailwind,
@@ -112,7 +80,10 @@ impl App {
     }
 
     fn run(&mut self, terminal: &mut Terminal<impl Backend>) -> Result<()> {
-        self.bridge.tx.send(MaximaLibRequest::LoginRequest).unwrap();
+        let tx = self.bridge.tx.clone();
+        tokio::spawn(async move {
+            tx.send(MaximaLibRequest::LoginRequest).await.ok();
+        });
 
         while self.state == AppState::Running {
             self.draw(terminal)?;
@@ -124,7 +95,9 @@ impl App {
     }
 
     fn draw(&self, terminal: &mut Terminal<impl Backend>) -> Result<()> {
-        terminal.draw(|frame| frame.render_widget(self, frame.size()))?;
+        terminal
+            .draw(|frame| frame.render_widget(self, frame.area()))
+            .unwrap();
         Ok(())
     }
 
@@ -133,15 +106,15 @@ impl App {
             return Ok(());
         }
 
-        if let Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press {
-                use KeyCode::*;
-                match key.code {
-                    Char('l') | Right => self.next_tab(),
-                    Char('h') | Left => self.previous_tab(),
-                    Char('q') | Esc => self.quit(),
-                    _ => {}
-                }
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            use KeyCode::*;
+            match key.code {
+                Char('l') | Right => self.next_tab(),
+                Char('h') | Left => self.previous_tab(),
+                Char('q') | Esc => self.quit(),
+                _ => {}
             }
         }
         Ok(())
@@ -291,7 +264,13 @@ impl Widget for SelectedTab {
 impl SelectedTab {
     /// Return tab's name as a styled `Line`
     fn title(self) -> Line<'static> {
-        format!("  {self}  ")
+        let title = match self {
+            Self::Games => "Games",
+            Self::Downloads => "Downloads",
+            Self::Settings => "Settings",
+        };
+
+        format!("  {title}  ")
             .fg(tailwind::SLATE.c200)
             .bg(self.palette().c900)
             .into()
@@ -338,7 +317,7 @@ async fn main() {
 
     if let Some(e) = result.err() {
         match std::env::var("RUST_BACKTRACE") {
-            Ok(_) => error!("{}:\n{}", e, e.backtrace().to_string()),
+            Ok(_) => error!("{}:\n{}", e, e.backtrace()),
             Err(_) => error!("{}", e),
         }
     }
@@ -470,9 +449,8 @@ async fn start_game(
         let mut maxima = maxima_arc.lock().await;
 
         for event in maxima.consume_pending_events() {
-            match event {
-                MaximaEvent::ReceivedLSXRequest(_pid, _request) => (),
-                _ => {}
+            if let MaximaEvent::ReceivedLSXRequest(_pid, _request) = event {
+                ()
             }
         }
 

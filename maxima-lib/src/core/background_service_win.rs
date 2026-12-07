@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::error::BackgroundServiceClientError;
 use crate::util::dll_injector::DllInjector;
-use crate::util::native::NativeError;
-use crate::util::registry::{set_up_registry, RegistryError};
+use crate::util::registry::set_up_registry;
 use is_elevated::is_elevated;
 
 pub const BACKGROUND_SERVICE_PORT: u16 = 13021;
@@ -14,6 +13,11 @@ pub const BACKGROUND_SERVICE_PORT: u16 = 13021;
 pub struct ServiceLibraryInjectionRequest {
     pub pid: u32,
     pub path: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ServiceTouchupRequest {
+    pub output_dir: String,
 }
 
 pub async fn request_library_injection(

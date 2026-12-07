@@ -1,7 +1,10 @@
-use std::{io::ErrorKind, net::TcpListener, time::Duration};
-
 use log::{info, warn};
-use tokio::time::sleep;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::sync::mpsc::Receiver;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::lsx::connection::LSXConnectionError;
 use crate::{core::LockedMaxima, lsx::connection::Connection};
@@ -16,62 +19,86 @@ pub enum LSXServerError {
 }
 
 pub async fn start_server(port: u16, maxima: LockedMaxima) -> Result<(), LSXServerError> {
-    let addr = "127.0.0.1:".to_string() + port.to_string().as_str();
+    let addr = format!("127.0.0.1:{}", port);
 
-    let listener = TcpListener::bind(&addr)?;
-    listener.set_nonblocking(true)?;
+    let listener = TcpListener::bind(&addr).await?;
     info!("Listening on: {}", addr);
 
-    let mut connections: Vec<Connection> = Vec::new();
-
     loop {
-        let mut idx = 0 as usize;
-        while idx < connections.len() {
-            let connection = &mut connections[idx];
-
-            if let Err(_) = connection.process_queue().await {
-                warn!("Failed to process LSX message queue");
-            }
-
-            if let Err(_) = connection.listen().await {
-                warn!("LSX connection closed");
-                connections.remove(idx);
-                maxima
-                    .lock()
-                    .await
-                    .set_lsx_connections(connections.len() as u16);
-                continue;
-            }
-
-            idx = idx + 1;
-        }
-
-        let (socket, addr) = match listener.accept() {
+        let (socket, addr) = match listener.accept().await {
             Ok(s) => s,
+            Err(err) => return Err(LSXServerError::Io(err)),
+        };
+
+        socket.set_nodelay(true)?;
+        let (tx, rx) = tokio::sync::mpsc::channel(100);
+        let (socket_read, socket_write) = socket.into_split();
+        let maxima = maxima.clone();
+        info!("New LSX connection: {:?}", addr);
+
+        let mut conn = match Connection::new(maxima.clone(), socket_read, tx).await {
+            Ok(c) => c,
             Err(err) => {
-                let kind = err.kind();
-                if kind == ErrorKind::WouldBlock {
-                    sleep(Duration::from_millis(20)).await;
-                    continue;
-                }
-                return Err(LSXServerError::Io(err));
+                warn!("Failed to establish LSX connection: {}", err);
+                continue;
             }
         };
 
-        info!("New LSX connection: {:?}", addr);
+        conn.queue_challenge().await?;
+        let mut maxima_locked = maxima.lock().await;
+        maxima_locked.inc_connected_lsx();
+        maxima_locked.set_player_started();
+        drop(maxima_locked);
 
-        let conn = Connection::new(maxima.clone(), socket).await;
-        if let Err(err) = conn {
-            warn!("Failed to establish LSX connection: {}", err);
-            continue;
-        }
-
-        let mut conn = conn?;
-        conn.send_challenge().await?;
-        connections.push(conn);
-
-        let mut maxima = maxima.lock().await;
-        maxima.set_lsx_connections(connections.len() as u16);
-        maxima.set_player_started();
+        tokio::spawn(async move {
+            if let Err(err) = handle_client(conn, rx, socket_write, maxima.clone()).await {
+                warn!("LSX connection error: {}", err);
+            }
+        });
     }
+}
+
+pub async fn handle_client(
+    mut conn: Connection,
+    mut rx: Receiver<String>,
+    mut socket_write: OwnedWriteHalf,
+    maxima: LockedMaxima,
+) -> Result<(), LSXServerError> {
+    let cancel_token = CancellationToken::new();
+
+    let read_cancel_token = cancel_token.clone();
+    let read_task: JoinHandle<Result<(), LSXServerError>> = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = read_cancel_token.cancelled() => return Ok(()),
+                result = conn.read_incoming_messages() => {
+                    if let Err(err) = result {
+                        read_cancel_token.cancel();
+                        return Err(LSXServerError::Conn(err));
+                    }
+                }
+            }
+        }
+    });
+
+    let write_task: JoinHandle<Result<(), LSXServerError>> = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel_token.cancelled() => return Ok(()),
+                msg = rx.recv() => match msg {
+                    Some(msg) => {
+                        if let Err(err) = socket_write.write_all(msg.as_bytes()).await {
+                            cancel_token.cancel();
+                            return Err(LSXServerError::Io(err));
+                        }
+                    }
+                    None => return Ok(()),
+                }
+            }
+        }
+    });
+
+    let _ = tokio::join!(read_task, write_task);
+    maxima.lock().await.dec_connected_lsx();
+    Ok(())
 }
