@@ -251,6 +251,8 @@ pub async fn run_wine_command<I: IntoIterator<Item = T>, T: AsRef<OsStr>>(
 
     // Create command with all necessary wine env variables
     let mut binding = Command::new(wine_path.clone());
+    // Let cancelled/timed out calls take their wine process down with them.
+    binding.kill_on_drop(true);
     let mut child = binding
         .env("WINEPREFIX", proton_prefix_path)
         .env("GAMEID", "umu-0")
