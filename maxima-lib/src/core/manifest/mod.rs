@@ -31,6 +31,45 @@ pub enum ManifestError {
 
 pub const MANIFEST_RELATIVE_PATH: &str = "__Installer/installerdata.xml";
 
+/// Runs the post-install "touchup" executable through Wine.
+///
+/// At this point the game files have already been downloaded and written to
+/// disk, and the touchup only registers/cleans up the installation. Wine is not
+/// guaranteed to work on headless machines (no display server, no Proton/umu
+/// runtime), so a failure here must not abort an otherwise finished install or
+/// block forever. Otherwise the download appears to hang at ~100%.
+#[cfg(unix)]
+pub(crate) async fn run_touchup_via_wine(path: PathBuf, args: Vec<PathBuf>) {
+    use crate::{
+        core::launch::mx_linux_setup,
+        unix::wine::{run_wine_command, CommandType},
+    };
+    use log::warn;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    const TOUCHUP_TIMEOUT: Duration = Duration::from_secs(600);
+
+    if let Err(err) = mx_linux_setup().await {
+        warn!("Skipping touchup, could not set up Wine: {err}");
+        return;
+    }
+
+    match timeout(
+        TOUCHUP_TIMEOUT,
+        run_wine_command(path, Some(args), None, true, CommandType::Run),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => warn!("Touchup failed, continuing without it: {err}"),
+        Err(_) => warn!(
+            "Touchup did not finish within {}s, continuing without it",
+            TOUCHUP_TIMEOUT.as_secs()
+        ),
+    }
+}
+
 #[async_trait::async_trait]
 pub trait GameManifest: Send + std::fmt::Debug {
     async fn run_touchup(&self, install_path: &PathBuf) -> Result<(), ManifestError>;
